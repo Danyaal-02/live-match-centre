@@ -1,5 +1,8 @@
 import type { ExtrasType, IBall, WicketType } from "../models/Ball";
 import type { IMatch, InningsNumber, MatchStatus, ScoreSnapshot } from "../models/Match";
+import type { PredictionBucket, PredictionPoints } from "../models/Prediction";
+
+export const PREDICTION_BUCKETS: readonly PredictionBucket[] = ["0-5", "6-10", "11+"];
 
 export interface DeliveryInput {
   runsOffBat: number;
@@ -224,4 +227,29 @@ export function flattenBallEvent(
     seq,
     matchId,
   };
+}
+
+export function runsToBucket(runs: number): PredictionBucket {
+  if (runs <= 5) {
+    return "0-5";
+  }
+  if (runs <= 10) {
+    return "6-10";
+  }
+  return "11+";
+}
+
+export function scorePredictionBucket(
+  predicted: PredictionBucket,
+  actual: PredictionBucket,
+): PredictionPoints {
+  if (predicted === actual) {
+    return 10;
+  }
+  const predictedIdx = PREDICTION_BUCKETS.indexOf(predicted);
+  const actualIdx = PREDICTION_BUCKETS.indexOf(actual);
+  if (predictedIdx >= 0 && actualIdx >= 0 && Math.abs(predictedIdx - actualIdx) === 1) {
+    return 3;
+  }
+  return 0;
 }

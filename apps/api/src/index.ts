@@ -11,6 +11,67 @@ import { MatchWsHub } from "./ws/hub";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
+export interface GracefulShutdownDeps {
+  server: http.Server;
+  unsubscribeEvents: () => void;
+  stopSimulator: () => Promise<void>;
+  closeWsHub: () => Promise<void>;
+  disconnectPubSub: () => Promise<void>;
+  disconnectRedis: () => Promise<void>;
+  disconnectDatabase: () => Promise<void>;
+  timeoutMs?: number;
+  onExit?: (code: number) => void;
+}
+
+export function createGracefulShutdown(deps: GracefulShutdownDeps) {
+  const logger = getLogger();
+  const timeoutMs = deps.timeoutMs ?? SHUTDOWN_TIMEOUT_MS;
+  const onExit = deps.onExit ?? ((code: number) => process.exit(code));
+  let shuttingDown = false;
+
+  return async (signal: NodeJS.Signals): Promise<void> => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    logger.info({ signal }, "Graceful shutdown initiated");
+
+    const forceTimer = setTimeout(() => {
+      logger.error("Graceful shutdown timed out; forcing exit");
+      onExit(1);
+    }, timeoutMs);
+    forceTimer.unref();
+
+    try {
+      deps.unsubscribeEvents();
+      await deps.stopSimulator();
+      await deps.closeWsHub();
+      await new Promise<void>((resolve, reject) => {
+        deps.server.close((err) => {
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve();
+        });
+        deps.server.closeIdleConnections?.();
+      });
+      await Promise.allSettled([
+        deps.disconnectPubSub(),
+        deps.disconnectRedis(),
+        deps.disconnectDatabase(),
+      ]);
+      clearTimeout(forceTimer);
+      logger.info("Graceful shutdown complete");
+      onExit(0);
+    } catch (err) {
+      clearTimeout(forceTimer);
+      logger.error({ err }, "Error during graceful shutdown");
+      onExit(1);
+    }
+  };
+}
+
 async function bootstrap(): Promise<void> {
   // Fail fast on invalid environment configuration before connecting to services.
   const env = getEnv();
@@ -45,44 +106,15 @@ async function bootstrap(): Promise<void> {
     logger.info({ port: env.PORT }, "Krikbuzz API listening");
   });
 
-  let shuttingDown = false;
-
-  const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
-    logger.info({ signal }, "Graceful shutdown initiated");
-
-    const forceTimer = setTimeout(() => {
-      logger.error("Graceful shutdown timed out; forcing exit");
-      process.exit(1);
-    }, SHUTDOWN_TIMEOUT_MS);
-    forceTimer.unref();
-
-    try {
-      unsubscribeEvents();
-      await demoSimulator.stop();
-      await wsHub.close();
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-          resolve();
-        });
-      });
-      await Promise.allSettled([disconnectPubSub(), disconnectRedis(), disconnectDatabase()]);
-      clearTimeout(forceTimer);
-      logger.info("Graceful shutdown complete");
-      process.exit(0);
-    } catch (err) {
-      clearTimeout(forceTimer);
-      logger.error({ err }, "Error during graceful shutdown");
-      process.exit(1);
-    }
-  };
+  const shutdown = createGracefulShutdown({
+    server,
+    unsubscribeEvents,
+    stopSimulator: () => demoSimulator.stop(),
+    closeWsHub: () => wsHub.close(),
+    disconnectPubSub,
+    disconnectRedis,
+    disconnectDatabase,
+  });
 
   process.on("SIGTERM", () => {
     void shutdown("SIGTERM");
@@ -92,7 +124,9 @@ async function bootstrap(): Promise<void> {
   });
 }
 
-bootstrap().catch((err) => {
-  console.error("Failed to start Krikbuzz API:", err);
-  process.exit(1);
-});
+if (require.main === module) {
+  bootstrap().catch((err) => {
+    console.error("Failed to start Krikbuzz API:", err);
+    process.exit(1);
+  });
+}

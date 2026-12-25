@@ -50,6 +50,12 @@ const TEST_ENV: NodeJS.ProcessEnv = {
   WS_MAX_BUFFER_SIZE: "50",
 };
 
+const noopOverScorer = {
+  async scoreCompletedOver() {
+    return { scoredCount: 0, overRuns: 0, actualBucket: "0-5" as const };
+  },
+};
+
 function makeMatch(overrides: Partial<IMatch> = {}): IMatch {
   return {
     matchId: "demo",
@@ -298,7 +304,12 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
   it("writes to DB before publishing, transitions innings, and increments cycleId without resetting lastSeq", async () => {
     const store = new InMemoryEngineStore(makeMatch());
     const publisher = new RecordingPublisher(store.eventsLog);
-    const engine = new BallEngine({ store, publisher, oversPerInnings: 1 });
+    const engine = new BallEngine({
+      store,
+      publisher,
+      overScorer: noopOverScorer,
+      oversPerInnings: 1,
+    });
 
     // 6 legal deliveries of 2 runs -> innings 1 ends with 12/0, target 13.
     for (let i = 0; i < 6; i += 1) {
@@ -369,7 +380,12 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
   it("serializes concurrent advanceBall calls without colliding seq numbers", async () => {
     const store = new InMemoryEngineStore(makeMatch());
     const publisher = new RecordingPublisher();
-    const engine = new BallEngine({ store, publisher, oversPerInnings: 20 });
+    const engine = new BallEngine({
+      store,
+      publisher,
+      overScorer: noopOverScorer,
+      oversPerInnings: 20,
+    });
 
     const results = await Promise.all(
       Array.from({ length: 5 }, () =>
@@ -392,7 +408,12 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
   it("enforces single-leader lock between two concurrent DemoSimulator instances", async () => {
     const store = new InMemoryEngineStore(makeMatch());
     const publisher = new RecordingPublisher();
-    const engine = new BallEngine({ store, publisher, oversPerInnings: 20 });
+    const engine = new BallEngine({
+      store,
+      publisher,
+      overScorer: noopOverScorer,
+      oversPerInnings: 20,
+    });
     const lease = new InMemoryLeaseStore();
     const pauseStore = new InMemoryPauseStore();
 
@@ -672,7 +693,12 @@ describe("Milestone 2 — matches & simulate HTTP routes", () => {
     const { createApp } = await import("../src/app");
     const store = new InMemoryEngineStore(makeMatch());
     const publisher = new RecordingPublisher();
-    const ballEngine = new BallEngine({ store, publisher, oversPerInnings: 20 });
+    const ballEngine = new BallEngine({
+      store,
+      publisher,
+      overScorer: noopOverScorer,
+      oversPerInnings: 20,
+    });
 
     const app = createApp({
       matches: {

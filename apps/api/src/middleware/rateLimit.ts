@@ -11,10 +11,13 @@ export function createGlobalRateLimiter() {
     skip(req) {
       return req.path === "/api/health" || req.path === "/api/ready";
     },
-    handler(_req, res) {
+    handler(req, res) {
+      const retryAfterSeconds = Math.max(1, Math.ceil(env.GLOBAL_RATE_LIMIT_WINDOW_MS / 1000));
+      res.setHeader("Retry-After", String(retryAfterSeconds));
       res.status(429).json({
         error: "Too many requests, please try again later",
         code: "RATE_LIMITED",
+        ...(req.id ? { requestId: String(req.id) } : {}),
       });
     },
   });

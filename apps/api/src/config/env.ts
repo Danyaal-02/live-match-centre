@@ -78,6 +78,14 @@ const envSchema = z.object({
 
   WS_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
   WS_MAX_BUFFER_SIZE: z.coerce.number().int().min(10).max(5_000).default(200),
+
+  CHAT_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+  CHAT_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(10_000),
+
+  AI_PROVIDER: z.enum(["gemini", "groq", "fallback"]).default("fallback"),
+  GEMINI_API_KEY: z.string().trim().optional(),
+  GROQ_API_KEY: z.string().trim().optional(),
+  AI_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2_500),
 });
 
 export type Env = z.infer<typeof envSchema>;

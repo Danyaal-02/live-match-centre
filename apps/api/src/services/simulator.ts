@@ -5,6 +5,7 @@ import { getRedisClient } from "../config/redis";
 import { Ball, type ExtrasType, type IBall, type WicketType } from "../models/Ball";
 import { Match, type IMatch, type InningsNumber } from "../models/Match";
 import { AppError } from "../middleware/errorHandler";
+import { PredictionService, type OverScorer } from "./predictions";
 import { publishMatchEvent, type MatchEventEnvelope } from "./pubsub";
 import {
   computeDeliveryOutcome,
@@ -183,6 +184,7 @@ export interface AdvanceBallResult {
 export interface BallEngineOptions {
   store?: BallEngineStore;
   publisher?: BallEnginePublisher;
+  overScorer?: OverScorer;
   oversPerInnings?: number;
   rng?: () => number;
 }
@@ -190,6 +192,7 @@ export interface BallEngineOptions {
 export class BallEngine {
   private readonly store: BallEngineStore;
   private readonly publisher: BallEnginePublisher;
+  private readonly overScorer: OverScorer;
   private readonly oversPerInnings: number;
   private readonly rng: () => number;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -197,6 +200,7 @@ export class BallEngine {
   constructor(options: BallEngineOptions = {}) {
     this.store = options.store ?? new MongooseBallEngineStore();
     this.publisher = options.publisher ?? new RedisEventPublisher();
+    this.overScorer = options.overScorer ?? new PredictionService();
     this.oversPerInnings = options.oversPerInnings ?? getEnv().SIMULATOR_OVERS_PER_INNINGS;
     this.rng = options.rng ?? Math.random;
   }
@@ -329,6 +333,23 @@ export class BallEngine {
       seq,
       payload: serializedBall as unknown as Record<string, unknown>,
     });
+
+    if (outcome.overCompleted) {
+      try {
+        await this.overScorer.scoreCompletedOver({
+          matchId,
+          cycleId,
+          innings,
+          over: outcome.over,
+          seq,
+        });
+      } catch (err) {
+        logger.error(
+          { err, correlationId: tickId, matchId, cycleId, innings, over: outcome.over },
+          "Failed to score predictions on completed over",
+        );
+      }
+    }
 
     if (cycleReset) {
       await this.publisher.publish({
