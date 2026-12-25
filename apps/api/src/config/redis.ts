@@ -13,6 +13,7 @@ export function getRedisClient(): Redis {
       lazyConnect: true,
       maxRetriesPerRequest: 3,
       enableReadyCheck: true,
+      keepAlive: 30_000,
       retryStrategy(times) {
         return Math.min(times * 200, 2_000);
       },

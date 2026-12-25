@@ -34,6 +34,7 @@ export function matchEventsChannel(matchId: string): string {
 
 let subscriberClient: Redis | null = null;
 let subscribed = false;
+let hasInitialSubscription = false;
 const listeners = new Set<MatchEventListener>();
 
 function handlePMessage(_pattern: string, channel: string, rawMessage: string): void {
@@ -78,11 +79,44 @@ export async function subscribeMatchEvents(listener: MatchEventListener): Promis
 
   if (!subscriberClient) {
     const logger = getLogger();
-    subscriberClient = getRedisClient().duplicate();
-    subscriberClient.on("error", (err) => {
+    const client = getRedisClient().duplicate({
+      maxRetriesPerRequest: null,
+      enableReadyCheck: true,
+      keepAlive: 30_000,
+    });
+    subscriberClient = client;
+
+    client.on("error", (err) => {
       logger.error({ err }, "Redis pub/sub subscriber error");
     });
-    subscriberClient.on("pmessage", handlePMessage);
+
+    client.on("reconnecting", (delayMs: number) => {
+      logger.warn({ delayMs }, "Redis pub/sub subscriber reconnecting");
+    });
+
+    client.on("close", () => {
+      subscribed = false;
+      logger.warn("Redis pub/sub subscriber connection closed");
+    });
+
+    client.on("ready", () => {
+      if (subscriberClient !== client || !hasInitialSubscription || listeners.size === 0 || subscribed) {
+        return;
+      }
+      void client
+        .psubscribe(MATCH_EVENTS_PATTERN)
+        .then(() => {
+          if (subscriberClient === client) {
+            subscribed = true;
+            logger.info({ pattern: MATCH_EVENTS_PATTERN }, "Re-subscribed to Redis match events");
+          }
+        })
+        .catch((err) => {
+          logger.error({ err, pattern: MATCH_EVENTS_PATTERN }, "Failed to re-subscribe to Redis match events");
+        });
+    });
+
+    client.on("pmessage", handlePMessage);
   }
 
   if (subscriberClient.status === "wait") {
@@ -92,6 +126,7 @@ export async function subscribeMatchEvents(listener: MatchEventListener): Promis
   if (!subscribed) {
     await subscriberClient.psubscribe(MATCH_EVENTS_PATTERN);
     subscribed = true;
+    hasInitialSubscription = true;
     getLogger().info({ pattern: MATCH_EVENTS_PATTERN }, "Subscribed to Redis match events");
   }
 
@@ -100,9 +135,14 @@ export async function subscribeMatchEvents(listener: MatchEventListener): Promis
   };
 }
 
+export function isPubSubReady(): boolean {
+  return Boolean(subscriberClient && subscriberClient.status === "ready" && subscribed);
+}
+
 export async function disconnectPubSub(): Promise<void> {
   listeners.clear();
   subscribed = false;
+  hasInitialSubscription = false;
 
   if (!subscriberClient) {
     return;
