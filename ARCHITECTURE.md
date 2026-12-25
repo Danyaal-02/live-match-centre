@@ -1,0 +1,256 @@
+# Krikbuzz Live — Architecture & Specification
+
+## 1. Overview & Goals
+**Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver sub-second ball updates, zero-loss reconnect replay, live over predictions, moderated fan chat, and grounded AI commentary/Q&A—built with enterprise production-grade reliability, security, and observability.
+
+### Finalized Stack
+- **Frontend (`apps/web`):** Next.js (App Router), TypeScript (`strict: true`), Tailwind CSS
+- **Backend (`apps/api`):** Node.js, Express, TypeScript (`strict: true`), native WebSockets (`ws`)
+- **Database:** MongoDB with Mongoose
+- **Pub/Sub, Locking & Rate Limiting:** Redis (scales WS hub across 2+ API instances, single-leader simulator lock, and distributed sliding-window chat rate limit)
+- **AI Layer:** Provider-agnostic wrapper (`gemini` primary → `groq` optional → deterministic fallback when no API key is configured, on timeout, or when circuit breaker is open)
+- **Good-to-Have & Bonus Features Included:**
+  - **G1:** Multi-instance WebSocket hub scaled across 2 instances (`api-1`, `api-2`) via Redis Pub/Sub
+  - **G2:** AI innings summary with 3 highlights on innings completion
+  - **PWA Offline Scorecard:** Service worker caching latest scoreboard & ball snapshot for offline reading
+  - **Voice "Ask the match":** Browser-native Web Speech API (`SpeechRecognition`) feeding `/api/matches/:id/ask`
+
+---
+
+## 2. Repository Structure
+```text
+krikbuzz-live/
+├── apps/
+│   ├── api/
+│   │   ├── src/
+│   │   │   ├── config/        # env.ts (Zod fail-fast), db.ts (Mongoose), redis.ts, logger.ts (pino)
+│   │   │   ├── models/        # User.ts, Match.ts, Ball.ts, Prediction.ts, ChatMessage.ts
+│   │   │   ├── middleware/    # auth.ts (JWT), requireAdmin.ts, rateLimit.ts, validate.ts (Zod), errorHandler.ts
+│   │   │   ├── services/      # simulator.ts (Redis lease), scoring.ts, ai.ts (timeouts + circuit breaker), pubsub.ts, stats.ts
+│   │   │   ├── routes/        # health.ts, auth.ts, matches.ts, predictions.ts, chat.ts, ask.ts, simulate.ts
+│   │   │   ├── ws/            # hub.ts (replay buffering + 30s heartbeat + Redis subscription)
+│   │   │   └── index.ts       # server bootstrap + graceful SIGTERM/SIGINT shutdown
+│   │   ├── tests/             # contract tests, unit tests, 50-client WS load test
+│   │   ├── Dockerfile         # multi-stage, non-root
+│   │   └── package.json
+│   └── web/
+│       ├── public/            # manifest.json, sw.js, icons/
+│       ├── src/
+│       │   ├── app/           # layout.tsx, page.tsx, login/page.tsx, matches/[id]/page.tsx
+│       │   ├── components/    # Scoreboard, BallFeed, Predictions, Leaderboard, Chat, AskMatch
+│       │   └── lib/           # api.ts, useMatchSocket.ts (exponential backoff + jitter + since=<seq>)
+│       ├── Dockerfile         # multi-stage, non-root
+│       └── package.json
+├── docker-compose.yml         # mongodb, redis, api-1 (:4001), api-2 (:4002), web (:3000) with healthchecks
+├── ARCHITECTURE.md
+└── README.md
+```
+
+---
+
+## 3. Data Models (MongoDB / Mongoose)
+
+### `User`
+- `name`: `string` (required)
+- `email`: `string` (required, unique, lowercase, trimmed)
+- `passwordHash`: `string` (required, `bcrypt` cost 10–12 or `argon2`)
+- `role`: `"fan" | "admin"` (default: `"fan"`)
+- `createdAt`: `Date`
+- **Seeding:** On startup, upsert one admin account from `ADMIN_EMAIL` / `ADMIN_PASSWORD` env vars so tests can authenticate as admin immediately.
+
+### `Match`
+- `matchId`: `string` (required, unique — always seed `"demo"`)
+- `title`: `string`
+- `teams`: `{ a: string, b: string }`
+- `status`: `"live" | "innings_break" | "completed"`
+- `currentCycleId`: `number` (default: `1`; increments when `demo` match loops)
+- `lastSeq`: `number` (default: `0`; **globally monotonic per `matchId`** across cycles, incremented atomically with `findOneAndUpdate({ matchId }, { $inc: { lastSeq: 1 } }, { new: true })`)
+- `innings`: `1 | 2`
+- `battingTeam`: `string`
+- `bowlingTeam`: `string`
+- `target`: `number | null`
+- `score`: `{ runs: number, wickets: number, legalBalls: number, oversDisplay: string, runRate: number }`
+- `inningsSummaries`: `[{ cycleId: number, innings: 1 | 2, highlights: string[], createdAt: Date }]`
+
+### `Ball`
+- `matchId`: `string` (indexed)
+- `cycleId`: `number` (indexed)
+- `seq`: `number` (strictly increasing integer per `matchId`)
+- **Unique Compound Index:** `{ matchId: 1, seq: 1 }`
+- `innings`: `1 | 2`
+- `over`: `number` (1-indexed: over `1` = `0.1` to `0.6`)
+- `ballInOver`: `number | null` (`1..6` for legal balls, `null` for wides/no-balls)
+- `batter`: `string`
+- `bowler`: `string`
+- `runsOffBat`: `number`
+- `extras`: `{ type: "none" | "wide" | "noball" | "bye" | "legbye", runs: number }`
+- `totalRuns`: `number`
+- `isLegal`: `boolean` (`false` for `wide` and `noball`; `true` otherwise)
+- `isWicket`: `boolean`
+- `wicketType`: `string | null` (`"bowled" | "caught" | "lbw" | "run_out" | "stumped" | null`)
+- `scoreSnapshot`: `{ runs: number, wickets: number, legalBalls: number, oversDisplay: string, runRate: number }`
+- `commentary`: `string | null` (populated asynchronously after live WS broadcast)
+- `timestamp`: `Date`
+
+### `Prediction`
+- `matchId`: `string`
+- `cycleId`: `number` (stamped server-side from `match.currentCycleId`)
+- `userId`: `ObjectId` (ref: `User`)
+- `innings`: `1 | 2`
+- `over`: `number` (1-indexed)
+- `bucket`: `"0-5" | "6-10" | "11+"`
+- `status`: `"pending" | "scored"` (default: `"pending"`)
+- `points`: `0 | 3 | 10` (default: `0`)
+- **Unique Compound Index:** `{ matchId: 1, cycleId: 1, userId: 1, innings: 1, over: 1 }`
+
+### `ChatMessage`
+- `matchId`: `string`
+- `userId`: `ObjectId` (ref: `User`)
+- `userName`: `string`
+- `text`: `string`
+- `createdAt`: `Date`
+- **Index:** `{ matchId: 1, createdAt: -1 }`
+
+---
+
+## 4. Redis Pub/Sub (G1), Locking & Rate Limiting (M5)
+
+### Pub/Sub Channels & Flat WS Payload
+- **Internal Redis Channel:** `match:{matchId}:events`
+- **Internal Redis Envelope:**
+  ```json
+  {
+    "type": "ball | commentary | chat | innings_summary | leaderboard | cycle_reset",
+    "matchId": "demo",
+    "seq": 42,
+    "payload": {}
+  }
+  ```
+- **Client WS Broadcast (wire format):** Before calling `ws.send(...)`, the WS hub MUST flatten `"ball"` events so `"type"` and `"seq"` are **top-level keys** (not nested inside `payload`):
+  ```json
+  {
+    "type": "ball",
+    "seq": 42,
+    "matchId": "demo",
+    "cycleId": 1,
+    "innings": 1,
+    "over": 3,
+    "ballInOver": 2,
+    "batter": "Batter A",
+    "bowler": "Bowler B",
+    "runsOffBat": 4,
+    "extras": { "type": "none", "runs": 0 },
+    "totalRuns": 4,
+    "isLegal": true,
+    "isWicket": false,
+    "wicketType": null,
+    "scoreSnapshot": { "runs": 28, "wickets": 1, "legalBalls": 14, "oversDisplay": "2.2", "runRate": 12.0 },
+    "commentary": null,
+    "timestamp": "2026-12-25T03:00:00.000Z"
+  }
+  ```
+- **Multi-Instance Flow:**
+  1. Whichever API instance processes a ball, commentary update, chat message, or summary writes to MongoDB first.
+  2. It publishes the event envelope to Redis (`match:{matchId}:events`).
+  3. All API instances (`api-1`, `api-2`) subscribe to the channel and fan out the flattened event to their locally connected WebSocket clients subscribed to `matchId`.
+
+### Single-Leader Simulator Lock
+- Key: `lock:simulator:demo`
+- Acquisition: `SET lock:simulator:demo <instanceId> NX PX 5000` (renewed on each tick only if the stored value matches `<instanceId>`).
+- Ensures only one API instance advances the `demo` match when running `api-1` and `api-2` concurrently.
+
+### Distributed Chat Rate Limit
+- Key: `rl:chat:{matchId}:{userId}` (Redis Sorted Set `ZADD` with timestamp scores, `ZREMRANGEBYSCORE` outside 10s window).
+- Limit: **5 messages per 10 seconds** per user per match across all API instances.
+- On limit exceeded: return HTTP `429 Too Many Requests`.
+
+---
+
+## 5. Required API & WebSocket Contract
+
+| Method / Path | Auth | Behavior / Response |
+|---|---|---|
+| `GET /api/health` | Public | `200 { "status": "ok" }` (contract liveness probe) |
+| `GET /api/ready` | Public | Pings MongoDB & Redis; `200` if ready, `503` otherwise |
+| `GET /api/metrics` | Public/Internal | Active WS connections per instance, fan-out latency (`p50`/`p95`/`p99`), moderation blocks, AI fallback count |
+| `POST /api/auth/signup` | Public | Body `{ email, password, name }` → `201 { "token": "...", "user": { id, name, email, role: "fan" } }` |
+| `POST /api/auth/login` | Public | Body `{ email, password }` → `200 { "token": "...", "user": { id, name, email, role } }` |
+| `GET /api/matches` | Public | `200 { "matches": [...] }` |
+| `GET /api/matches/:id/balls?since=<seq>` | Public | `200 { "balls": [...] }` (all balls with `seq > since`, sorted `seq ASC`) |
+| `POST /api/matches/:id/predictions` | Bearer | Body `{ innings, over, bucket }`. Server stamps `cycleId = match.currentCycleId`. Rejects `409 Conflict` if any ball for `{ matchId, cycleId, innings, over }` already exists, if `innings < match.innings`, if `over` is active/completed, or on MongoDB duplicate-key error (`11000`). |
+| `GET /api/matches/:id/leaderboard` | Public | `200 { "leaderboard": [{ userId, name, points, exactHits }] }`. Aggregates across **all cycles** for `matchId` by default (optional `?cycle=current`). Sorted by `points DESC`, `exactHits DESC`, `name ASC`. |
+| `POST /api/matches/:id/chat` | Bearer | Body `{ text }`. `429` if rate-limited, `422` if AI moderation flags abuse, `201` on publish. |
+| `POST /api/matches/:id/ask` | Public/Bearer | Body `{ question }` → `200 { "answer": "..." }` grounded strictly in MongoDB stats. |
+| `POST /api/matches/:id/simulate` | Admin only | Triggers next ball (or starts/stops simulator). `401` if unauthenticated, `403` if `role !== "admin"`. |
+
+### WebSocket Endpoint
+- URL: `ws://<host>/ws?matchId=<id>&since=<seq>`
+- Every ball message MUST include top-level `"type": "ball"` and strictly increasing integer `"seq"`.
+- **Zero-Loss Reconnect Replay Algorithm:**
+  1. Validate handshake query (`matchId`, optional `since`) with Zod.
+  2. Attach socket to match room in `syncing` state with a bounded per-socket `buffer[]`.
+  3. **When `since` IS provided:**
+     - If `since >= match.lastSeq`: send no historical balls; transition straight to live streaming.
+     - Otherwise: query `Ball.find({ matchId, seq: { $gt: since } }).sort({ seq: 1 })`, send all replayed balls in order, and track `lastReplayedSeq`.
+  4. **When `since` is omitted or empty:** Do NOT replay from `0`. Send `{ "type": "snapshot", "match": ... }` plus the **last 20 balls** of the current `cycleId` (sorted `seq ASC`), then transition to live streaming from `lastSeq`.
+  5. Flush any buffered live events where `event.seq > lastReplayedSeq` (deduplicated by `seq`).
+  6. Switch socket to `live` state for direct streaming.
+- **Heartbeat & Reconnect:** Server runs a `30s` `ping/pong` heartbeat to reap dead sockets. Client reconnects using exponential backoff + jitter and sends its last persisted `seq`.
+
+---
+
+## 6. Demo Match Simulator & Cricket Math
+- Match ID: `demo` (always live, emits at least 1 ball every **3 seconds**, loops indefinitely).
+- **Overs Calculation:** Legal balls only (`wide` and `noball` add runs but do NOT increment `legalBalls`).
+  - `oversDisplay = "${Math.floor(legalBalls / 6)}.${legalBalls % 6}"`
+  - `runRate = legalBalls === 0 ? 0 : Number(((runs / legalBalls) * 6).toFixed(2))`
+- **Looping Strategy:** When a match finishes (all out / overs complete / target chased), increment `currentCycleId`, reset `score` to `0/0` (`0.0` overs), publish `cycle_reset`, and **keep `lastSeq` incrementing globally**.
+- **Prediction Scoring:** Triggered automatically when an over completes (6th legal ball of that over):
+  - Exact bucket match: **10 points**
+  - Adjacent bucket (`0-5` ↔ `6-10` or `6-10` ↔ `11+`): **3 points**
+  - Otherwise: **0 points**
+
+---
+
+## 7. AI Layer & Grounding Guardrails
+
+Wrapper `apps/api/src/services/ai.ts`:
+- Reads `AI_PROVIDER` (`"gemini" | "groq" | "fallback"`), `GEMINI_API_KEY`, `GROQ_API_KEY`.
+- Hard timeouts: **`2.5s`** for chat moderation, **`5s`** for commentary/Q&A/innings summaries.
+- Bounded async queue for commentary generation so a slow LLM never piles up memory.
+- Circuit breaker opens after consecutive failures and automatically routes to deterministic template/rule-based fallback.
+
+1. **Live Ball Commentary (Non-Blocking):**
+   - Persist raw ball & broadcast `{ type: "ball", seq, ... }` immediately (<100ms).
+   - Run async commentary generation using **only** the current ball's JSON payload.
+   - Update `Ball.commentary` and broadcast `{ type: "commentary", seq, text }`.
+2. **Chat Moderation (Synchronous):**
+   - Fast profanity/abuse regex pre-filter → LLM binary classifier (`ALLOW` / `BLOCK`).
+   - If blocked: return HTTP `422`, do NOT save to MongoDB, do NOT publish to Redis.
+3. **"Ask the Match" (Zero-Hallucination):**
+   - Compute authoritative stats via MongoDB aggregation pipeline on current `cycleId`: top batters (runs, balls), top bowlers (wickets, runs conceded, legal balls), phase breakdown, last 6 balls, fall of wickets.
+   - Pass **only** that JSON context to the LLM with system prompt: answer strictly from the provided JSON; never invent numbers; if the data cannot answer the question, reply: *"I don't have enough data from the match record to answer that."*
+4. **Innings Summary (G2):**
+   - On innings completion, pass aggregated innings summary JSON to LLM → generate exactly 3 concise highlights → save to `Match.inningsSummaries` and publish `innings_summary`.
+
+---
+
+## 8. Enterprise Production Standards
+- **Validation & Security:** Zod validation on all HTTP bodies, query params, WS handshakes, and env vars (fail fast on boot). Enable `helmet`, strict CORS allowlist, global IP rate limiting, `bcrypt`/`argon2` hashing, short-lived JWTs with `issuer`/`audience` verification, and sanitized production error responses (no stack traces).
+- **Observability:** `pino` structured JSON logging with `requestId` / `correlationId` propagated across HTTP handlers and simulator ticks.
+- **Graceful Shutdown:** Handle `SIGTERM`/`SIGINT` by stopping simulator ticks, closing the WS server with code `1001`, draining HTTP connections, and closing Redis/MongoDB clients cleanly.
+- **Packaging & Quality Gates:** TypeScript `strict: true`, ESLint/Prettier config, non-root multi-stage Dockerfiles, healthchecks in `docker-compose.yml`, automated unit tests, contract tests, and a 50-client cross-instance WS latency test.
+- **Local Dev Note:** `docker-compose.yml` is the standard reproducible setup for `api-1`/`api-2`, though developers may also run local/cloud MongoDB + Redis and start two API terminals (`PORT=4001`, `PORT=4002`) during active development.
+
+---
+
+## 9. Build Milestones & Antigravity Execution Gate
+
+> **STRICT RULE:** Execute **one milestone at a time**. Do not scaffold or write code for future milestones. After finishing a milestone, run its verification commands (`tsc --noEmit`, build, or tests), summarize files changed and results, and **STOP** for approval before proceeding.
+
+1. **Milestone 1 — Infra & Core API:** `docker-compose.yml` (MongoDB, Redis, `api-1`, `api-2` with healthchecks), Zod env validation, `pino` logger, Mongoose models & indexes, admin + `demo` match seeding, JWT auth & RBAC middleware, `helmet`/CORS/error handler, `/api/health`, `/api/ready`, `/api/metrics`.
+2. **Milestone 2 — Ball Engine, Simulator & Redis WS Hub:** Atomic `seq` generator, legal-ball cricket math, Redis single-leader lease for `demo` loop with `cycle_id`, Redis pub/sub fan-out, flat WS ball payloads, reconnect replay with buffering + default last-20-balls handling, 30s heartbeat, admin `/simulate`.
+3. **Milestone 3 — Predictions, Leaderboard & Chat:** Server-side `cycleId` stamping, over-locking (`409`), duplicate-key mapping (`409`), automatic end-of-over scoring (`10`/`3`/`0`), all-cycles leaderboard aggregation (+ `?cycle=current`), Redis sliding-window rate limit (`5 / 10s` → `429`), sync AI moderation (`422`).
+4. **Milestone 4 — AI Commentary, Q&A & Innings Summary:** Provider-agnostic AI wrapper (Gemini/Groq/fallback + hard timeouts + circuit breaker), bounded async commentary queue, MongoDB-aggregated "Ask the match" with strict grounding prompt, G2 innings summaries (3 highlights).
+5. **Milestone 5 — Next.js Mobile-First Web Client + Bonus:** Live scoreboard, ball-by-ball feed, predictions panel, leaderboard, chat, Ask the match (with Web Speech API voice input), PWA manifest + service worker for offline scorecard, exponential backoff WS reconnect using `since=<seq>`, loading/empty/error states, accessibility basics.
+6. **Milestone 6 — Verification & Tests:** Contract tests for every required endpoint, unit tests for cricket math/prediction scoring/replay buffer, graceful `SIGTERM`/`SIGINT` shutdown check, and 50-client WS latency test (`<1s` delivery across `api-1` and `api-2`).
