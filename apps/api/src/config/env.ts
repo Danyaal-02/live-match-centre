@@ -62,6 +62,22 @@ const envSchema = z.object({
     .email("ADMIN_EMAIL must be a valid email address")
     .transform((email) => email.toLowerCase()),
   ADMIN_PASSWORD: z.string().min(8, "ADMIN_PASSWORD must be at least 8 characters"),
+
+  SIMULATOR_ENABLED: z.preprocess((value) => {
+    if (typeof value === "boolean") return value;
+    if (typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (normalized === "true" || normalized === "1") return true;
+      if (normalized === "false" || normalized === "0") return false;
+    }
+    return value;
+  }, z.boolean().default(true)),
+  SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(100).max(60_000).default(3_000),
+  SIMULATOR_LOCK_TTL_MS: z.coerce.number().int().min(1_000).max(60_000).default(5_000),
+  SIMULATOR_OVERS_PER_INNINGS: z.coerce.number().int().min(1).max(50).default(20),
+
+  WS_HEARTBEAT_INTERVAL_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+  WS_MAX_BUFFER_SIZE: z.coerce.number().int().min(10).max(5_000).default(200),
 });
 
 export type Env = z.infer<typeof envSchema>;

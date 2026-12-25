@@ -7,8 +7,15 @@ import { createGlobalRateLimiter } from "./middleware/rateLimit";
 import { createRequestLogger, propagateRequestId } from "./middleware/requestId";
 import { authRouter } from "./routes/auth";
 import { healthRouter } from "./routes/health";
+import { createMatchesRouter, type MatchesRouterDeps } from "./routes/matches";
+import { createSimulateRouter, type SimulateRouterDeps } from "./routes/simulate";
 
-export function createApp() {
+export interface AppOptions {
+  matches?: MatchesRouterDeps;
+  simulate?: SimulateRouterDeps;
+}
+
+export function createApp(options: AppOptions = {}) {
   const env = getEnv();
   const app = express();
 
@@ -43,6 +50,8 @@ export function createApp() {
 
   app.use("/api", healthRouter);
   app.use("/api/auth", authRouter);
+  app.use("/api/matches", createMatchesRouter(options.matches));
+  app.use("/api/matches", createSimulateRouter(options.simulate));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

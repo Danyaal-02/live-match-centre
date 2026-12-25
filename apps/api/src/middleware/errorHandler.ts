@@ -51,12 +51,16 @@ export function errorHandler(
 ): void {
   const logger = req.log ?? getLogger();
   const requestId = req.id ? String(req.id) : undefined;
+  const fallbackRequestId = !req.log && requestId ? { requestId } : {};
 
   if (err instanceof AppError) {
     if (err.statusCode >= 500) {
-      logger.error({ err, requestId }, err.message);
+      logger.error({ err, ...fallbackRequestId }, err.message);
     } else {
-      logger.warn({ code: err.code, statusCode: err.statusCode, requestId }, err.message);
+      logger.warn(
+        { code: err.code, statusCode: err.statusCode, ...fallbackRequestId },
+        err.message,
+      );
     }
 
     const body: Record<string, unknown> = {
@@ -87,7 +91,7 @@ export function errorHandler(
   }
 
   if (isDuplicateKeyError(err)) {
-    logger.warn({ keyPattern: err.keyPattern, requestId }, "Duplicate key conflict");
+    logger.warn({ keyPattern: err.keyPattern, ...fallbackRequestId }, "Duplicate key conflict");
     res.status(409).json({
       error: "Resource already exists",
       code: "CONFLICT",
@@ -114,7 +118,7 @@ export function errorHandler(
     return;
   }
 
-  logger.error({ err, requestId }, "Unhandled server error");
+  logger.error({ err, ...fallbackRequestId }, "Unhandled server error");
   res.status(500).json({
     error: "Internal server error",
     code: "INTERNAL_ERROR",

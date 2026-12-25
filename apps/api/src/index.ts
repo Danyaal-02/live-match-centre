@@ -4,7 +4,10 @@ import { connectDatabase, disconnectDatabase } from "./config/db";
 import { getEnv } from "./config/env";
 import { getLogger } from "./config/logger";
 import { connectRedis, disconnectRedis } from "./config/redis";
+import { disconnectPubSub, subscribeMatchEvents } from "./services/pubsub";
 import { seedDatabase } from "./services/seed";
+import { DemoSimulator } from "./services/simulator";
+import { MatchWsHub } from "./ws/hub";
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 
@@ -17,11 +20,29 @@ async function bootstrap(): Promise<void> {
   await connectRedis();
   await seedDatabase();
 
-  const app = createApp();
+  const demoSimulator = new DemoSimulator();
+  const app = createApp({
+    simulate: {
+      ballEngine: demoSimulator.getBallEngine(),
+      demoSimulator,
+    },
+  });
   const server = http.createServer(app);
+  const wsHub = new MatchWsHub();
+  wsHub.attach(server);
+
+  const unsubscribeEvents = await subscribeMatchEvents((envelope) => {
+    wsHub.broadcastEvent(envelope);
+  });
+
+  if (env.SIMULATOR_ENABLED) {
+    demoSimulator.start();
+  } else {
+    logger.info("Demo simulator disabled via SIMULATOR_ENABLED=false");
+  }
 
   server.listen(env.PORT, () => {
-    logger.info({ port: env.PORT, instanceId: env.INSTANCE_ID }, "Krikbuzz API listening");
+    logger.info({ port: env.PORT }, "Krikbuzz API listening");
   });
 
   let shuttingDown = false;
@@ -40,6 +61,9 @@ async function bootstrap(): Promise<void> {
     forceTimer.unref();
 
     try {
+      unsubscribeEvents();
+      await demoSimulator.stop();
+      await wsHub.close();
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {
           if (err) {
@@ -49,7 +73,7 @@ async function bootstrap(): Promise<void> {
           resolve();
         });
       });
-      await Promise.allSettled([disconnectRedis(), disconnectDatabase()]);
+      await Promise.allSettled([disconnectPubSub(), disconnectRedis(), disconnectDatabase()]);
       clearTimeout(forceTimer);
       logger.info("Graceful shutdown complete");
       process.exit(0);
