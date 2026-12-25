@@ -1,10 +1,10 @@
-import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
 import pinoHttp from "pino-http";
+import { CORRELATION_ID_HEADER, REQUEST_ID_HEADER } from "../config/constants";
 import { getLogger } from "../config/logger";
+import { randomId } from "../utils/crypto";
 
-export const REQUEST_ID_HEADER = "x-request-id";
-export const CORRELATION_ID_HEADER = "x-correlation-id";
+export { REQUEST_ID_HEADER, CORRELATION_ID_HEADER };
 
 export function createRequestLogger() {
   return pinoHttp({
@@ -15,7 +15,7 @@ export function createRequestLogger() {
       const id =
         typeof rawId === "string" && rawId.trim().length > 0 && rawId.trim().length <= 128
           ? rawId.trim()
-          : crypto.randomUUID();
+          : randomId();
       res.setHeader(REQUEST_ID_HEADER, id);
       res.setHeader(CORRELATION_ID_HEADER, id);
       return id;
@@ -35,7 +35,7 @@ export function createRequestLogger() {
 }
 
 export function propagateRequestId(req: Request, res: Response, next: NextFunction): void {
-  const id = String(req.id ?? crypto.randomUUID());
+  const id = String(req.id ?? randomId());
   if (!res.getHeader(REQUEST_ID_HEADER)) {
     res.setHeader(REQUEST_ID_HEADER, id);
   }

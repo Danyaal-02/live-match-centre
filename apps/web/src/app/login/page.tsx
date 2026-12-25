@@ -3,11 +3,13 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { ApiError, loginUser, signupUser } from "@/lib/api";
-import { setStoredSession } from "@/lib/auth";
+import { useAuth } from "@/hooks/useAuth";
+import { loginUser, signupUser } from "@/lib/api/auth.api";
+import { ApiError } from "@/lib/api/client";
 
 export default function LoginPage() {
   const router = useRouter();
+  const { signIn } = useAuth();
   const [mode, setMode] = useState<"login" | "signup">("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -25,7 +27,7 @@ export default function LoginPage() {
         mode === "signup"
           ? await signupUser({ name: name.trim(), email: email.trim(), password })
           : await loginUser({ email: email.trim(), password });
-      setStoredSession(session);
+      signIn(session);
       router.push("/matches/demo");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Authentication failed. Please retry.");

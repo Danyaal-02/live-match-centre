@@ -1,4 +1,4 @@
-import { MatchCentreClient } from "@/components/MatchCentreClient";
+import { MatchCentreClient } from "@/components/match/MatchCentreClient";
 
 export default async function MatchPage({
   params,

@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import { AppError } from "./errorHandler";
+import { AppError } from "../utils/errors";
 
 export function requireAdmin(req: Request, _res: Response, next: NextFunction): void {
   if (!req.authUser) {

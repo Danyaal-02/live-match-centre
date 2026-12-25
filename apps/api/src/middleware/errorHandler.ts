@@ -2,42 +2,9 @@ import type { NextFunction, Request, Response } from "express";
 import mongoose from "mongoose";
 import { ZodError } from "zod";
 import { getLogger } from "../config/logger";
+import { AppError, isBodyParserSyntaxError, isDuplicateKeyError } from "../utils/errors";
 
-export class AppError extends Error {
-  public readonly statusCode: number;
-  public readonly code: string;
-  public readonly details?: unknown;
-
-  constructor(statusCode: number, message: string, code = "APP_ERROR", details?: unknown) {
-    super(message);
-    this.name = "AppError";
-    this.statusCode = statusCode;
-    this.code = code;
-    this.details = details;
-  }
-}
-
-interface MongoDuplicateKeyError extends Error {
-  code: number;
-  keyPattern?: Record<string, unknown>;
-}
-
-function isDuplicateKeyError(err: unknown): err is MongoDuplicateKeyError {
-  return (
-    typeof err === "object" &&
-    err !== null &&
-    "code" in err &&
-    (err as { code: unknown }).code === 11000
-  );
-}
-
-function isBodyParserSyntaxError(err: unknown): err is SyntaxError & { status: number } {
-  return (
-    err instanceof SyntaxError &&
-    "status" in err &&
-    (err as { status: unknown }).status === 400
-  );
-}
+export { AppError };
 
 export function notFoundHandler(_req: Request, _res: Response, next: NextFunction): void {
   next(new AppError(404, "Route not found", "NOT_FOUND"));

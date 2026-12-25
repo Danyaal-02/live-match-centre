@@ -9,7 +9,7 @@
     "postbuild": "node -e \"const fs=require('node:fs'); fs.cpSync('public','.next/standalone/apps/web/public',{recursive:true}); fs.cpSync('.next/static','.next/standalone/apps/web/.next/static',{recursive:true});\"",
     "typecheck": "tsc --noEmit",
     "start": "node .next/standalone/apps/web/server.js",
-    "test": "node --import tsx --test tests/*.test.ts"
+    "test": "node --import tsx --test tests/unit/*.test.ts"
   },
   "dependencies": {
     "next": "^15.1.6",

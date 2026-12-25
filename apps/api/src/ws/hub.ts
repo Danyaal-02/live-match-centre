@@ -1,72 +1,38 @@
 import type http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
-import { z } from "zod";
 import { getEnv } from "../config/env";
 import { getLogger } from "../config/logger";
-import { Ball, type IBall } from "../models/Ball";
-import { Match, type IMatch } from "../models/Match";
-import { metrics } from "../services/metrics";
-import type { MatchEventEnvelope } from "../services/pubsub";
+import type { IBall } from "../models/Ball";
+import type { IMatch } from "../models/Match";
+import { ballRepository } from "../repositories/ball.repo";
+import { matchRepository } from "../repositories/match.repo";
+import { wsHandshakeQuerySchema } from "../schemas/ws.schema";
+import { metrics } from "../services/metrics.service";
+import type { MatchEventEnvelope } from "../types";
+import { WsHeartbeat } from "./heartbeat";
 import {
-  flattenBallEvent,
-  serializeBall,
-  serializeMatch,
-  type FlatBallWsMessage,
-} from "../services/scoring";
+  enqueueClientBuffer,
+  synchronizeClient,
+  type ReplayClientState,
+  type WsHubStore,
+} from "./replay";
+import { formatWsEvent } from "./serializer";
 
-const wsHandshakeQuerySchema = z.object({
-  matchId: z
-    .string()
-    .trim()
-    .min(1, "matchId is required")
-    .max(64, "matchId is too long")
-    .regex(/^[a-zA-Z0-9_-]+$/, "matchId contains invalid characters"),
-  since: z.preprocess(
-    (value) => {
-      if (value === undefined || value === null || value === "") {
-        return undefined;
-      }
-      return value;
-    },
-    z.coerce.number().int().min(0).optional(),
-  ),
-});
-
-export interface WsHubStore {
-  findMatch(matchId: string): Promise<IMatch | null>;
-  findBallsSince(matchId: string, since: number): Promise<IBall[]>;
-  findLastBallsForCycle(matchId: string, cycleId: number, limit: number): Promise<IBall[]>;
-}
+export { formatWsEvent };
+export type { WsHubStore };
 
 export class MongooseWsHubStore implements WsHubStore {
-  async findMatch(matchId: string): Promise<IMatch | null> {
-    return Match.findOne({ matchId }).lean<IMatch>();
+  findMatch(matchId: string): Promise<IMatch | null> {
+    return matchRepository.findByMatchId(matchId);
   }
 
-  async findBallsSince(matchId: string, since: number): Promise<IBall[]> {
-    return Ball.find({ matchId, seq: { $gt: since } })
-      .sort({ seq: 1 })
-      .lean<IBall[]>();
+  findBallsSince(matchId: string, since: number): Promise<IBall[]> {
+    return ballRepository.findSince(matchId, since);
   }
 
-  async findLastBallsForCycle(matchId: string, cycleId: number, limit: number): Promise<IBall[]> {
-    const recentDesc = await Ball.find({ matchId, cycleId })
-      .sort({ seq: -1 })
-      .limit(limit)
-      .lean<IBall[]>();
-    return recentDesc.reverse();
+  findLastBallsForCycle(matchId: string, cycleId: number, limit: number): Promise<IBall[]> {
+    return ballRepository.findLastForCycle(matchId, cycleId, limit);
   }
-}
-
-type ClientPhase = "syncing" | "live";
-
-interface ClientState {
-  ws: WebSocket;
-  matchId: string;
-  phase: ClientPhase;
-  buffer: MatchEventEnvelope[];
-  lastSentBallSeq: number;
-  isAlive: boolean;
 }
 
 export interface MatchWsHubOptions {
@@ -76,24 +42,6 @@ export interface MatchWsHubOptions {
   path?: string;
 }
 
-export function formatWsEvent(envelope: MatchEventEnvelope): FlatBallWsMessage | Record<string, unknown> {
-  if (envelope.type === "ball") {
-    return flattenBallEvent(envelope.matchId, envelope.seq, envelope.payload);
-  }
-  const {
-    type: _ignoredType,
-    seq: _ignoredSeq,
-    matchId: _ignoredMatchId,
-    ...rest
-  } = envelope.payload;
-  return {
-    type: envelope.type,
-    seq: envelope.seq,
-    matchId: envelope.matchId,
-    ...rest,
-  };
-}
-
 export class MatchWsHub {
   private readonly store: WsHubStore;
   private readonly heartbeatIntervalMs: number;
@@ -101,9 +49,9 @@ export class MatchWsHub {
   private readonly path: string;
 
   private wss: WebSocketServer | null = null;
-  private heartbeatTimer: NodeJS.Timeout | null = null;
-  private readonly rooms = new Map<string, Set<ClientState>>();
-  private readonly clients = new Set<ClientState>();
+  private readonly heartbeat: WsHeartbeat;
+  private readonly rooms = new Map<string, Set<ReplayClientState>>();
+  private readonly clients = new Set<ReplayClientState>();
 
   constructor(options: MatchWsHubOptions = {}) {
     const env = getEnv();
@@ -111,6 +59,11 @@ export class MatchWsHub {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? env.WS_HEARTBEAT_INTERVAL_MS;
     this.maxBufferSize = options.maxBufferSize ?? env.WS_MAX_BUFFER_SIZE;
     this.path = options.path ?? "/ws";
+    this.heartbeat = new WsHeartbeat(
+      this.heartbeatIntervalMs,
+      () => this.clients,
+      (client) => this.unregisterClient(client as ReplayClientState),
+    );
   }
 
   attach(server: http.Server): WebSocketServer {
@@ -129,10 +82,7 @@ export class MatchWsHub {
       getLogger().error({ err }, "WebSocket server error");
     });
 
-    this.heartbeatTimer = setInterval(() => {
-      this.runHeartbeat();
-    }, this.heartbeatIntervalMs);
-    this.heartbeatTimer.unref();
+    this.heartbeat.start();
 
     getLogger().info(
       { path: this.path, heartbeatIntervalMs: this.heartbeatIntervalMs },
@@ -162,7 +112,7 @@ export class MatchWsHub {
       }
 
       if (client.phase === "syncing") {
-        this.enqueueBuffer(client, envelope);
+        enqueueClientBuffer(client, envelope, this.maxBufferSize, (c) => this.unregisterClient(c));
         continue;
       }
 
@@ -190,10 +140,7 @@ export class MatchWsHub {
   }
 
   async close(): Promise<void> {
-    if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.heartbeat.stop();
 
     for (const client of [...this.clients]) {
       try {
@@ -247,7 +194,7 @@ export class MatchWsHub {
     }
 
     const { matchId, since } = parsed.data;
-    const state: ClientState = {
+    const state: ReplayClientState = {
       ws,
       matchId,
       phase: "syncing",
@@ -286,71 +233,9 @@ export class MatchWsHub {
         return;
       }
 
-      let lastReplayedSeq: number;
-
-      if (since !== undefined) {
-        lastReplayedSeq = since;
-        if (since < match.lastSeq) {
-          const replayBalls = await this.store.findBallsSince(matchId, since);
-          for (const ball of replayBalls) {
-            const msg = flattenBallEvent(
-              matchId,
-              ball.seq,
-              serializeBall(ball) as unknown as Record<string, unknown>,
-            );
-            this.safeSendJson(ws, msg);
-            if (ball.seq > lastReplayedSeq) {
-              lastReplayedSeq = ball.seq;
-            }
-          }
-        }
-      } else {
-        const snapshotMatch = serializeMatch(match);
-        this.safeSendJson(ws, {
-          type: "snapshot",
-          match: snapshotMatch,
-        });
-
-        const recentBalls = await this.store.findLastBallsForCycle(
-          matchId,
-          match.currentCycleId,
-          20,
-        );
-        let highestBallSeq = match.lastSeq;
-        for (const ball of recentBalls) {
-          const msg = flattenBallEvent(
-            matchId,
-            ball.seq,
-            serializeBall(ball) as unknown as Record<string, unknown>,
-          );
-          this.safeSendJson(ws, msg);
-          if (ball.seq > highestBallSeq) {
-            highestBallSeq = ball.seq;
-          }
-        }
-        lastReplayedSeq = highestBallSeq;
-      }
-
-      state.lastSentBallSeq = lastReplayedSeq;
-
-      // Flush buffered live events arrived during replay, deduplicated strictly by seq.
-      const pending = state.buffer.splice(0, state.buffer.length);
-      for (const envelope of pending) {
-        if (ws.readyState !== WebSocket.OPEN) {
-          break;
-        }
-        if (envelope.type === "ball") {
-          if (envelope.seq <= state.lastSentBallSeq) {
-            continue;
-          }
-          state.lastSentBallSeq = envelope.seq;
-        } else if (envelope.seq < lastReplayedSeq) {
-          continue;
-        }
-        this.safeSendJson(ws, formatWsEvent(envelope));
-      }
-
-      state.phase = "live";
+      await synchronizeClient(state, match, since, this.store, (socket, payload) =>
+        this.safeSendJson(socket, payload),
+      );
     } catch (err) {
       logger.error({ err, matchId }, "WebSocket replay failed");
       this.unregisterClient(state);
@@ -360,55 +245,18 @@ export class MatchWsHub {
     }
   }
 
-  private enqueueBuffer(client: ClientState, envelope: MatchEventEnvelope): void {
-    if (client.buffer.length >= this.maxBufferSize) {
-      getLogger().warn(
-        { matchId: client.matchId, maxBufferSize: this.maxBufferSize },
-        "WebSocket sync buffer full; closing slow client",
-      );
-      this.unregisterClient(client);
-      if (client.ws.readyState === WebSocket.OPEN) {
-        client.ws.close(1013, "Client buffer overflow");
-      }
-      return;
-    }
-    client.buffer.push(envelope);
-  }
-
-  private runHeartbeat(): void {
-    for (const client of [...this.clients]) {
-      if (client.ws.readyState !== WebSocket.OPEN) {
-        this.unregisterClient(client);
-        continue;
-      }
-      if (!client.isAlive) {
-        getLogger().debug({ matchId: client.matchId }, "Reaping unresponsive WebSocket client");
-        this.unregisterClient(client);
-        client.ws.terminate();
-        continue;
-      }
-      client.isAlive = false;
-      try {
-        client.ws.ping();
-      } catch {
-        this.unregisterClient(client);
-        client.ws.terminate();
-      }
-    }
-  }
-
-  private registerClient(state: ClientState): void {
+  private registerClient(state: ReplayClientState): void {
     this.clients.add(state);
     let room = this.rooms.get(state.matchId);
     if (!room) {
-      room = new Set<ClientState>();
+      room = new Set<ReplayClientState>();
       this.rooms.set(state.matchId, room);
     }
     room.add(state);
     metrics.setActiveWsConnections(this.clients.size);
   }
 
-  private unregisterClient(state: ClientState): void {
+  private unregisterClient(state: ReplayClientState): void {
     if (!this.clients.delete(state)) {
       return;
     }

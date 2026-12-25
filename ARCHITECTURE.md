@@ -17,31 +17,135 @@
 
 ---
 
-## 2. Repository Structure
+## 2. Repository Structure (Modular Enterprise Layout)
 ```text
 krikbuzz-live/
 ├── apps/
 │   ├── api/
 │   │   ├── src/
-│   │   │   ├── config/        # env.ts (Zod fail-fast), db.ts (Mongoose), redis.ts, logger.ts (pino)
-│   │   │   ├── models/        # User.ts, Match.ts, Ball.ts, Prediction.ts, ChatMessage.ts
-│   │   │   ├── middleware/    # auth.ts (JWT), requireAdmin.ts, rateLimit.ts, validate.ts (Zod), errorHandler.ts
-│   │   │   ├── services/      # simulator.ts (Redis lease), scoring.ts, ai.ts (timeouts + circuit breaker), pubsub.ts, stats.ts
-│   │   │   ├── routes/        # health.ts, auth.ts, matches.ts, predictions.ts, chat.ts, ask.ts, simulate.ts
-│   │   │   ├── ws/            # hub.ts (replay buffering + 30s heartbeat + Redis subscription)
-│   │   │   └── index.ts       # server bootstrap + graceful SIGTERM/SIGINT shutdown
-│   │   ├── tests/             # contract tests, unit tests, 50-client WS load test
-│   │   ├── Dockerfile         # multi-stage, non-root
+│   │   │   ├── config/                # env.ts (Zod fail-fast), db.ts, redis.ts, logger.ts (pino), constants.ts
+│   │   │   ├── types/                 # Shared domain types, Express augmentations, WS wire contracts
+│   │   │   ├── utils/                 # asyncHandler.ts, errors.ts (AppError), crypto.ts, cricketMath.ts, time.ts
+│   │   │   ├── models/                # Mongoose schemas & indexes (User, Match, Ball, Prediction, ChatMessage)
+│   │   │   │   └── index.ts
+│   │   │   ├── repositories/          # Data-access layer (isolates Mongoose queries & aggregations)
+│   │   │   │   ├── user.repo.ts
+│   │   │   │   ├── match.repo.ts
+│   │   │   │   ├── ball.repo.ts
+│   │   │   │   ├── prediction.repo.ts
+│   │   │   │   └── chat.repo.ts
+│   │   │   ├── schemas/               # Zod request/query/WS-handshake validation schemas
+│   │   │   │   ├── auth.schema.ts
+│   │   │   │   ├── match.schema.ts
+│   │   │   │   ├── prediction.schema.ts
+│   │   │   │   ├── chat.schema.ts
+│   │   │   │   ├── ask.schema.ts
+│   │   │   │   ├── simulate.schema.ts
+│   │   │   │   └── ws.schema.ts
+│   │   │   ├── middleware/            # Express middleware pipeline
+│   │   │   │   ├── requestId.ts       # correlationId / x-request-id propagation
+│   │   │   │   ├── security.ts        # helmet, strict CORS allowlist, global IP rate limit
+│   │   │   │   ├── auth.ts            # JWT verify (issuer/audience) + optionalAuth
+│   │   │   │   ├── requireAdmin.ts    # RBAC role guard
+│   │   │   │   ├── rateLimit.ts       # Distributed Redis sliding-window chat limiter
+│   │   │   │   ├── validate.ts        # Generic Zod body/query/params validator
+│   │   │   │   └── errorHandler.ts    # Sanitized error mapper (11000 → 409, Zod → 400, etc.)
+│   │   │   ├── services/              # Pure business logic & orchestration
+│   │   │   │   ├── auth.service.ts
+│   │   │   │   ├── match.service.ts
+│   │   │   │   ├── scoring.service.ts # Over-completion prediction scoring (10/3/0)
+│   │   │   │   ├── prediction.service.ts
+│   │   │   │   ├── chat.service.ts
+│   │   │   │   ├── stats.service.ts   # MongoDB aggregation pipelines for Ask & summaries
+│   │   │   │   ├── metrics.service.ts # WS counts, latency histograms (p50/p95/p99), counters
+│   │   │   │   ├── pubsub.service.ts  # Redis publish/subscribe + auto-resubscribe + state
+│   │   │   │   ├── seed.service.ts    # Idempotent admin + "demo" match seeding
+│   │   │   │   ├── simulator/
+│   │   │   │   │   ├── lock.ts        # Redis single-leader lease (NX PX + Lua renew/release)
+│   │   │   │   │   ├── engine.ts      # Ball outcome generator, innings rollover, cycle_reset
+│   │   │   │   │   ├── rosters.ts     # Demo teams, batters, bowlers
+│   │   │   │   │   └── index.ts       # Start/stop/pause/next orchestration
+│   │   │   │   └── ai/
+│   │   │   │       ├── providers/
+│   │   │   │       │   ├── gemini.provider.ts
+│   │   │   │       │   ├── groq.provider.ts
+│   │   │   │       │   └── fallback.provider.ts  # Deterministic templates & regex rules
+│   │   │   │       ├── prompts.ts     # Commentary, moderation, Ask (grounding), summary prompts
+│   │   │   │       ├── circuitBreaker.ts
+│   │   │   │       ├── queue.ts       # Bounded async commentary queue
+│   │   │   │       └── index.ts       # Provider-agnostic facade (timeouts + fallback chain)
+│   │   │   ├── controllers/           # Thin HTTP adapters (parse validated req → call service → res)
+│   │   │   │   ├── health.controller.ts
+│   │   │   │   ├── auth.controller.ts
+│   │   │   │   ├── match.controller.ts
+│   │   │   │   ├── prediction.controller.ts
+│   │   │   │   ├── chat.controller.ts
+│   │   │   │   ├── ask.controller.ts
+│   │   │   │   └── simulate.controller.ts
+│   │   │   ├── routes/                # Route registration & middleware wiring only
+│   │   │   │   ├── health.routes.ts
+│   │   │   │   ├── auth.routes.ts
+│   │   │   │   ├── match.routes.ts
+│   │   │   │   ├── prediction.routes.ts
+│   │   │   │   ├── chat.routes.ts
+│   │   │   │   ├── ask.routes.ts
+│   │   │   │   ├── simulate.routes.ts
+│   │   │   │   └── index.ts           # Mounts all /api/* routers
+│   │   │   ├── ws/                    # Native WebSocket hub
+│   │   │   │   ├── hub.ts             # Upgrade handler, room registry, fan-out broadcaster
+│   │   │   │   ├── replay.ts          # Syncing state, bounded buffer, ?since & last-20 snapshot
+│   │   │   │   ├── heartbeat.ts       # 30s ping/pong reaper
+│   │   │   │   └── serializer.ts      # Flattens Redis envelopes to wire format
+│   │   │   ├── app.ts                 # Express app factory (testable without listening)
+│   │   │   ├── shutdown.ts            # Graceful SIGTERM/SIGINT handler
+│   │   │   └── index.ts               # Server bootstrap only
+│   │   ├── tests/
+│   │   │   ├── unit/                  # cricketMath, scoring, replay buffer, circuitBreaker, AI fallback
+│   │   │   ├── integration/           # repos, Redis lock/rateLimit, pubsub resubscribe
+│   │   │   ├── contracts/             # Every REST endpoint + WS handshake/wire schema
+│   │   │   └── load/                  # 50-client cross-instance WS latency test
+│   │   ├── Dockerfile                 # Multi-stage, non-root
 │   │   └── package.json
 │   └── web/
-│       ├── public/            # manifest.json, sw.js, icons/
+│       ├── public/                    # manifest.json, sw.js, icons/
 │       ├── src/
-│       │   ├── app/           # layout.tsx, page.tsx, login/page.tsx, matches/[id]/page.tsx
-│       │   ├── components/    # Scoreboard, BallFeed, Predictions, Leaderboard, Chat, AskMatch
-│       │   └── lib/           # api.ts, useMatchSocket.ts (exponential backoff + jitter + since=<seq>)
-│       ├── Dockerfile         # multi-stage, non-root
+│       │   ├── app/
+│       │   │   ├── layout.tsx
+│       │   │   ├── globals.css
+│       │   │   ├── page.tsx           # Match centre list / landing
+│       │   │   ├── login/page.tsx
+│       │   │   └── matches/[id]/page.tsx
+│       │   ├── components/
+│       │   │   ├── ui/                # Reusable primitives (Button, Card, Badge, Skeleton, Toast, Tabs)
+│       │   │   ├── layout/            # Header, ConnectionBadge, OfflineBanner, NavBar
+│       │   │   ├── match/             # Scoreboard, BallFeed, BallItem, InningsSummaryCard, CycleBanner
+│       │   │   ├── predictions/       # PredictionPanel, OverBucketPicker, Leaderboard
+│       │   │   ├── chat/              # ChatPanel, ChatMessageItem, ChatInput
+│       │   │   └── ask/               # AskMatchPanel, VoiceInputButton, QuickPrompts
+│       │   ├── hooks/
+│       │   │   ├── useMatchSocket.ts  # Exponential backoff + jitter + since=<seq> replay
+│       │   │   ├── useAuth.ts         # Session state, login/signup/logout
+│       │   │   ├── useSpeechInput.ts  # Web Speech API wrapper + graceful fallback
+│       │   │   └── useOfflineStatus.ts
+│       │   ├── lib/
+│       │   │   ├── api/               # Domain-split typed fetch clients
+│       │   │   │   ├── client.ts      # Base fetch wrapper (auth header, error parsing)
+│       │   │   │   ├── auth.api.ts
+│       │   │   │   ├── matches.api.ts
+│       │   │   │   ├── predictions.api.ts
+│       │   │   │   ├── chat.api.ts
+│       │   │   │   └── ask.api.ts
+│       │   │   ├── env.ts             # Validated NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
+│       │   │   ├── storage.ts         # Safe localStorage helpers (token, lastSeq)
+│       │   │   └── format.ts          # Overs, run rate, relative time formatters
+│       │   └── types/                 # Frontend API & WS event contracts
+│       ├── tests/
+│       │   ├── unit/                  # formatters, WS state/backoff helpers
+│       │   └── components/            # Scoreboard, PredictionPanel, AskMatch
+│       ├── Dockerfile                 # Multi-stage, non-root
 │       └── package.json
-├── docker-compose.yml         # mongodb, redis, api-1 (:4001), api-2 (:4002), web (:3000) with healthchecks
+├── docker-compose.yml                 # mongodb, redis, api-1 (:4001), api-2 (:4002), web (:3000)
+├── .env.example
 ├── ARCHITECTURE.md
 └── README.md
 ```
@@ -171,7 +275,7 @@ krikbuzz-live/
 | Method / Path | Auth | Behavior / Response |
 |---|---|---|
 | `GET /api/health` | Public | `200 { "status": "ok" }` (contract liveness probe) |
-| `GET /api/ready` | Public | Pings MongoDB & Redis; `200` if ready, `503` otherwise |
+| `GET /api/ready` | Public | Pings MongoDB, Redis & pub/sub subscription state; `200` if ready, `503` otherwise |
 | `GET /api/metrics` | Public/Internal | Active WS connections per instance, fan-out latency (`p50`/`p95`/`p99`), moderation blocks, AI fallback count |
 | `POST /api/auth/signup` | Public | Body `{ email, password, name }` → `201 { "token": "...", "user": { id, name, email, role: "fan" } }` |
 | `POST /api/auth/login` | Public | Body `{ email, password }` → `200 { "token": "...", "user": { id, name, email, role } }` |
@@ -214,11 +318,11 @@ krikbuzz-live/
 
 ## 7. AI Layer & Grounding Guardrails
 
-Wrapper `apps/api/src/services/ai.ts`:
+Module `apps/api/src/services/ai/` (`index.ts` facade + `providers/` + `prompts.ts` + `circuitBreaker.ts` + `queue.ts`):
 - Reads `AI_PROVIDER` (`"gemini" | "groq" | "fallback"`), `GEMINI_API_KEY`, `GROQ_API_KEY`.
 - Hard timeouts: **`2.5s`** for chat moderation, **`5s`** for commentary/Q&A/innings summaries.
-- Bounded async queue for commentary generation so a slow LLM never piles up memory.
-- Circuit breaker opens after consecutive failures and automatically routes to deterministic template/rule-based fallback.
+- Bounded async queue (`queue.ts`) for commentary generation so a slow LLM never piles up memory.
+- Circuit breaker (`circuitBreaker.ts`) opens after consecutive failures and automatically routes to deterministic template/rule-based fallback (`providers/fallback.provider.ts`).
 
 1. **Live Ball Commentary (Non-Blocking):**
    - Persist raw ball & broadcast `{ type: "ball", seq, ... }` immediately (<100ms).

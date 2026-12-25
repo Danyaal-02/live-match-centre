@@ -1,6 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { ZodError, type ZodTypeAny } from "zod";
-import { AppError } from "./errorHandler";
+import { AppError } from "../utils/errors";
 
 export interface ValidationSchemas {
   body?: ZodTypeAny;
