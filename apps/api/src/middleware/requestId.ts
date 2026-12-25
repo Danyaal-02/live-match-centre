@@ -1,0 +1,46 @@
+import crypto from "node:crypto";
+import type { NextFunction, Request, Response } from "express";
+import pinoHttp from "pino-http";
+import { getLogger } from "../config/logger";
+
+export const REQUEST_ID_HEADER = "x-request-id";
+export const CORRELATION_ID_HEADER = "x-correlation-id";
+
+export function createRequestLogger() {
+  return pinoHttp({
+    logger: getLogger(),
+    genReqId(req, res) {
+      const incoming = req.headers[REQUEST_ID_HEADER] ?? req.headers[CORRELATION_ID_HEADER];
+      const rawId = Array.isArray(incoming) ? incoming[0] : incoming;
+      const id =
+        typeof rawId === "string" && rawId.trim().length > 0 && rawId.trim().length <= 128
+          ? rawId.trim()
+          : crypto.randomUUID();
+      res.setHeader(REQUEST_ID_HEADER, id);
+      res.setHeader(CORRELATION_ID_HEADER, id);
+      return id;
+    },
+    customProps(req) {
+      return {
+        requestId: req.id,
+        correlationId: req.id,
+      };
+    },
+    autoLogging: {
+      ignore(req) {
+        return req.url === "/api/health";
+      },
+    },
+  });
+}
+
+export function propagateRequestId(req: Request, res: Response, next: NextFunction): void {
+  const id = String(req.id ?? crypto.randomUUID());
+  if (!res.getHeader(REQUEST_ID_HEADER)) {
+    res.setHeader(REQUEST_ID_HEADER, id);
+  }
+  if (!res.getHeader(CORRELATION_ID_HEADER)) {
+    res.setHeader(CORRELATION_ID_HEADER, id);
+  }
+  next();
+}
