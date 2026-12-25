@@ -205,10 +205,11 @@ async function callGeminiText(
   systemPrompt: string,
   userPrompt: string,
   apiKey: string,
+  model: string,
   timeoutMs: number,
   maxOutputTokens: number,
 ): Promise<string> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const response = await fetchWithTimeout(
     url,
     {
@@ -239,9 +240,26 @@ async function callGroqText(
   systemPrompt: string,
   userPrompt: string,
   apiKey: string,
+  model: string,
   timeoutMs: number,
   maxTokens: number,
 ): Promise<string> {
+  // Reasoning models (e.g. openai/gpt-oss-20b) consume part of max_tokens on internal reasoning.
+  // Ensure enough headroom and low reasoning effort so message.content is never empty.
+  const isGptOssReasoning = /gpt-oss/i.test(model);
+  const bodyPayload: Record<string, unknown> = {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+    temperature: 0,
+    max_tokens: isGptOssReasoning ? Math.max(maxTokens, 512) : Math.max(maxTokens, 256),
+  };
+  if (isGptOssReasoning) {
+    bodyPayload.reasoning_effort = "low";
+  }
+
   const response = await fetchWithTimeout(
     "https://api.groq.com/openai/v1/chat/completions",
     {
@@ -250,15 +268,7 @@ async function callGroqText(
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
-        model: "llama-3.1-8b-instant",
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userPrompt },
-        ],
-        temperature: 0,
-        max_tokens: maxTokens,
-      }),
+      body: JSON.stringify(bodyPayload),
     },
     timeoutMs,
   );
@@ -329,8 +339,22 @@ async function runWithProviderFallback(
       const text = options.invokeProvider
         ? await options.invokeProvider(candidate, systemPrompt, userPrompt)
         : candidate === "gemini"
-          ? await callGeminiText(systemPrompt, userPrompt, key!, timeoutMs, maxTokens)
-          : await callGroqText(systemPrompt, userPrompt, key!, timeoutMs, maxTokens);
+          ? await callGeminiText(
+              systemPrompt,
+              userPrompt,
+              key!,
+              env.GEMINI_MODEL,
+              timeoutMs,
+              maxTokens,
+            )
+          : await callGroqText(
+              systemPrompt,
+              userPrompt,
+              key!,
+              env.GROQ_MODEL,
+              timeoutMs,
+              maxTokens,
+            );
       breaker.recordSuccess();
       return { text, source: candidate };
     } catch (err) {

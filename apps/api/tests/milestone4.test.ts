@@ -529,6 +529,37 @@ describe("Milestone 4 — provider fallback chain, commentary, Ask Q&A & innings
       (err: unknown) => err instanceof AppError && err.statusCode === 404,
     );
   });
+
+  it("sets reasoning headroom for Groq gpt-oss models and falls back cleanly on empty Groq output", async () => {
+    const beforeFallbacks = metrics.snapshot().aiFallbacks;
+    const origFetch = globalThis.fetch;
+    let capturedBody: Record<string, unknown> | null = null;
+
+    globalThis.fetch = async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      return new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    try {
+      const summary = await generateInningsSummary(makeInningsContext(), {
+        provider: "groq",
+        groqApiKey: "test-groq-key-not-real",
+        breaker: new CircuitBreaker(3, 30_000),
+      });
+
+      assert.equal(summary.source, "fallback");
+      assert.equal(summary.highlights.length, 3);
+      assert.equal(metrics.snapshot().aiFallbacks, beforeFallbacks + 1);
+      assert.ok(capturedBody);
+      assert.equal((capturedBody as Record<string, unknown>).reasoning_effort, "low");
+      assert.ok(Number((capturedBody as Record<string, unknown>).max_tokens) >= 512);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
 
 describe("Milestone 4 — POST /api/matches/:id/ask HTTP route", () => {

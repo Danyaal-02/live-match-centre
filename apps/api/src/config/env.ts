@@ -84,7 +84,9 @@ const envSchema = z.object({
 
   AI_PROVIDER: z.enum(["gemini", "groq", "fallback"]).default("fallback"),
   GEMINI_API_KEY: z.string().trim().optional(),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
   GROQ_API_KEY: z.string().trim().optional(),
+  GROQ_MODEL: z.string().trim().min(1).default("openai/gpt-oss-20b"),
   AI_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2_500),
   AI_TIMEOUT_MS: z.coerce.number().int().min(100).max(15_000).default(5_000),
   AI_CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(1).max(20).default(3),
