@@ -2,7 +2,7 @@
 
 A mobile-first, real-time cricket match centre engineered for sub-second ball updates, zero-loss WebSocket reconnect replay, live over predictions, moderated fan chat, and grounded AI commentary/Q&A.
 
-> **Status:** Milestone 1 (Infra & Core API) complete. See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full specification, schemas, edge cases, and build milestones.
+> **Status:** Milestones 1–4 (`apps/api`) complete and verified live. See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full specification, schemas, edge cases, and build milestones.
 
 ---
 
@@ -64,7 +64,23 @@ npm run start --workspace=apps/api
 
 ---
 
-## Current API Endpoints (Milestone 1)
+### Enabling Live AI Providers (Optional)
+By default, `AI_PROVIDER=fallback` uses deterministic templates and grounded MongoDB stats with zero external API keys. To enable live LLM calls (`gemini` → `groq` → deterministic fallback):
+
+```env
+# Primary Gemini (optional Groq backup)
+AI_PROVIDER=gemini
+GEMINI_API_KEY=your-gemini-api-key
+GROQ_API_KEY=your-optional-groq-api-key
+
+# Or Groq only
+# AI_PROVIDER=groq
+# GROQ_API_KEY=your-groq-api-key
+```
+
+---
+
+## Current API Endpoints (Milestones 1–4)
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
@@ -73,8 +89,14 @@ npm run start --workspace=apps/api
 | `GET` | `/api/metrics` | Public | Instance metrics (WS connections, latency, moderation, AI fallbacks) |
 | `POST` | `/api/auth/signup` | Public | Register a new `fan` account → `201 { token, user }` |
 | `POST` | `/api/auth/login` | Public | Authenticate user → `200 { token, user }` |
-
-*(Match feed, WebSocket `/ws`, predictions, leaderboard, chat, `/ask`, and admin `/simulate` land in Milestones 2–4.)*
+| `GET` | `/api/matches` | Public | List seeded/active matches |
+| `GET` | `/api/matches/:id/balls?since=<seq>` | Public | Replay balls with `seq > since` (`seq ASC`) |
+| `POST` | `/api/matches/:id/predictions` | Bearer | Submit over prediction (`409` if locked/duplicate) |
+| `GET` | `/api/matches/:id/leaderboard` | Public | Aggregated leaderboard across all cycles (or `?cycle=current`) |
+| `POST` | `/api/matches/:id/chat` | Bearer | Moderated fan chat (`429` over 5/10s, `422` if blocked) |
+| `POST` | `/api/matches/:id/ask` | Public/Bearer | Grounded match Q&A backed by MongoDB aggregations |
+| `POST` | `/api/matches/:id/simulate` | Admin | Trigger next ball or cluster-wide `start`/`stop` |
+| `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Flat live stream with replay buffering & 30s heartbeat |
 
 ---
 
@@ -94,9 +116,9 @@ npm test               # Run unit & contract tests
 
 ## Build Milestones
 
-- [ ] **Milestone 1** — Infra & Core API (Docker, MongoDB/Redis, models, auth/RBAC, health/ready/metrics)
-- [ ] **Milestone 2** — Ball Engine, Simulator & Redis WS Hub (G1)
-- [ ] **Milestone 3** — Predictions, Leaderboard & Moderated Chat
-- [ ] **Milestone 4** — AI Commentary, "Ask the Match" & Innings Summary (G2)
+- [x] **Milestone 1** — Infra & Core API (Docker, MongoDB/Redis, models, auth/RBAC, health/ready/metrics)
+- [x] **Milestone 2** — Ball Engine, Simulator & Redis WS Hub (G1)
+- [x] **Milestone 3** — Predictions, Leaderboard & Moderated Chat
+- [x] **Milestone 4** — AI Commentary, "Ask the Match" & Innings Summary (G2)
 - [ ] **Milestone 5** — Next.js Mobile-First Web Client + Bonus (PWA offline scorecard, Voice Q&A)
 - [ ] **Milestone 6** — Contract Tests, Load Test (50+ WS clients) & Verification

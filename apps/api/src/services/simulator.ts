@@ -5,6 +5,12 @@ import { getRedisClient } from "../config/redis";
 import { Ball, type ExtrasType, type IBall, type WicketType } from "../models/Ball";
 import { Match, type IMatch, type InningsNumber } from "../models/Match";
 import { AppError } from "../middleware/errorHandler";
+import {
+  CommentaryQueue,
+  InningsSummaryService,
+  type CommentaryScheduler,
+  type InningsSummaryHandler,
+} from "./ai";
 import { PredictionService, type OverScorer } from "./predictions";
 import { publishMatchEvent, type MatchEventEnvelope } from "./pubsub";
 import {
@@ -185,6 +191,8 @@ export interface BallEngineOptions {
   store?: BallEngineStore;
   publisher?: BallEnginePublisher;
   overScorer?: OverScorer;
+  commentaryScheduler?: CommentaryScheduler;
+  inningsSummaryHandler?: InningsSummaryHandler;
   oversPerInnings?: number;
   rng?: () => number;
 }
@@ -193,6 +201,8 @@ export class BallEngine {
   private readonly store: BallEngineStore;
   private readonly publisher: BallEnginePublisher;
   private readonly overScorer: OverScorer;
+  private readonly commentaryScheduler: CommentaryScheduler;
+  private readonly inningsSummaryHandler: InningsSummaryHandler;
   private readonly oversPerInnings: number;
   private readonly rng: () => number;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -201,8 +211,14 @@ export class BallEngine {
     this.store = options.store ?? new MongooseBallEngineStore();
     this.publisher = options.publisher ?? new RedisEventPublisher();
     this.overScorer = options.overScorer ?? new PredictionService();
+    this.commentaryScheduler = options.commentaryScheduler ?? new CommentaryQueue();
+    this.inningsSummaryHandler = options.inningsSummaryHandler ?? new InningsSummaryService();
     this.oversPerInnings = options.oversPerInnings ?? getEnv().SIMULATOR_OVERS_PER_INNINGS;
     this.rng = options.rng ?? Math.random;
+  }
+
+  getCommentaryScheduler(): CommentaryScheduler {
+    return this.commentaryScheduler;
   }
 
   async advanceBall(
@@ -334,6 +350,9 @@ export class BallEngine {
       payload: serializedBall as unknown as Record<string, unknown>,
     });
 
+    // Non-blocking async commentary generation via bounded queue.
+    this.commentaryScheduler.enqueue(serializedBall);
+
     if (outcome.overCompleted) {
       try {
         await this.overScorer.scoreCompletedOver({
@@ -349,6 +368,17 @@ export class BallEngine {
           "Failed to score predictions on completed over",
         );
       }
+    }
+
+    if (inningsEnded) {
+      void this.inningsSummaryHandler
+        .handle({ matchId, cycleId, innings, seq })
+        .catch((err) => {
+          logger.error(
+            { err, correlationId: tickId, matchId, cycleId, innings },
+            "Failed to generate innings summary",
+          );
+        });
     }
 
     if (cycleReset) {

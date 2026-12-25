@@ -15,6 +15,7 @@ export interface GracefulShutdownDeps {
   server: http.Server;
   unsubscribeEvents: () => void;
   stopSimulator: () => Promise<void>;
+  clearCommentaryQueue?: () => void;
   closeWsHub: () => Promise<void>;
   disconnectPubSub: () => Promise<void>;
   disconnectRedis: () => Promise<void>;
@@ -45,6 +46,7 @@ export function createGracefulShutdown(deps: GracefulShutdownDeps) {
     try {
       deps.unsubscribeEvents();
       await deps.stopSimulator();
+      deps.clearCommentaryQueue?.();
       await deps.closeWsHub();
       await new Promise<void>((resolve, reject) => {
         deps.server.close((err) => {
@@ -110,6 +112,7 @@ async function bootstrap(): Promise<void> {
     server,
     unsubscribeEvents,
     stopSimulator: () => demoSimulator.stop(),
+    clearCommentaryQueue: () => demoSimulator.getBallEngine().getCommentaryScheduler().clear(),
     closeWsHub: () => wsHub.close(),
     disconnectPubSub,
     disconnectRedis,

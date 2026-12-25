@@ -5,6 +5,7 @@ import { getEnv } from "./config/env";
 import { AppError, errorHandler, notFoundHandler } from "./middleware/errorHandler";
 import { createGlobalRateLimiter } from "./middleware/rateLimit";
 import { createRequestLogger, propagateRequestId } from "./middleware/requestId";
+import { createAskRouter, type AskRouterDeps } from "./routes/ask";
 import { authRouter } from "./routes/auth";
 import { createChatRouter, type ChatRouterDeps } from "./routes/chat";
 import { healthRouter } from "./routes/health";
@@ -17,6 +18,7 @@ export interface AppOptions {
   simulate?: SimulateRouterDeps;
   predictions?: PredictionsRouterDeps;
   chat?: ChatRouterDeps;
+  ask?: AskRouterDeps;
 }
 
 export function createApp(options: AppOptions = {}) {
@@ -57,6 +59,7 @@ export function createApp(options: AppOptions = {}) {
   app.use("/api/matches", createMatchesRouter(options.matches));
   app.use("/api/matches", createPredictionsRouter(options.predictions));
   app.use("/api/matches", createChatRouter(options.chat));
+  app.use("/api/matches", createAskRouter(options.ask));
   app.use("/api/matches", createSimulateRouter(options.simulate));
 
   app.use(notFoundHandler);

@@ -56,6 +56,24 @@ const noopOverScorer = {
   },
 };
 
+const noopCommentary = {
+  enqueue() {
+    return true;
+  },
+  async drain() {
+    return;
+  },
+  clear() {
+    return;
+  },
+};
+
+const noopInningsSummary = {
+  async handle() {
+    return;
+  },
+};
+
 function makeMatch(overrides: Partial<IMatch> = {}): IMatch {
   return {
     matchId: "demo",
@@ -308,6 +326,8 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
       store,
       publisher,
       overScorer: noopOverScorer,
+      commentaryScheduler: noopCommentary,
+      inningsSummaryHandler: noopInningsSummary,
       oversPerInnings: 1,
     });
 
@@ -384,6 +404,8 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
       store,
       publisher,
       overScorer: noopOverScorer,
+      commentaryScheduler: noopCommentary,
+      inningsSummaryHandler: noopInningsSummary,
       oversPerInnings: 20,
     });
 
@@ -412,6 +434,8 @@ describe("Milestone 2 — BallEngine & DemoSimulator lease", () => {
       store,
       publisher,
       overScorer: noopOverScorer,
+      commentaryScheduler: noopCommentary,
+      inningsSummaryHandler: noopInningsSummary,
       oversPerInnings: 20,
     });
     const lease = new InMemoryLeaseStore();
@@ -697,6 +721,8 @@ describe("Milestone 2 — matches & simulate HTTP routes", () => {
       store,
       publisher,
       overScorer: noopOverScorer,
+      commentaryScheduler: noopCommentary,
+      inningsSummaryHandler: noopInningsSummary,
       oversPerInnings: 20,
     });
 

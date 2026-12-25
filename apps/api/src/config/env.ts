@@ -86,6 +86,10 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().trim().optional(),
   GROQ_API_KEY: z.string().trim().optional(),
   AI_MODERATION_TIMEOUT_MS: z.coerce.number().int().min(100).max(10_000).default(2_500),
+  AI_TIMEOUT_MS: z.coerce.number().int().min(100).max(15_000).default(5_000),
+  AI_CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(1).max(20).default(3),
+  AI_CIRCUIT_BREAKER_COOLDOWN_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
+  AI_COMMENTARY_QUEUE_MAX: z.coerce.number().int().min(1).max(500).default(50),
 });
 
 export type Env = z.infer<typeof envSchema>;

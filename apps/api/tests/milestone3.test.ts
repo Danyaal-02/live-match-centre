@@ -380,6 +380,8 @@ describe("Milestone 3 — PredictionService over-locking, scoring & leaderboard"
       store: new InMemoryEngineStore(store),
       publisher: { publish } satisfies BallEnginePublisher,
       overScorer: predService,
+      commentaryScheduler: { enqueue: () => true, drain: async () => undefined, clear: () => undefined },
+      inningsSummaryHandler: { handle: async () => undefined },
       oversPerInnings: 20,
     });
 
@@ -667,6 +669,8 @@ describe("Milestone 3 audit — graceful SIGTERM/SIGINT shutdown", () => {
             return { scoredCount: 0, overRuns: 0, actualBucket: "0-5" as const };
           },
         },
+        commentaryScheduler: { enqueue: () => true, drain: async () => undefined, clear: () => undefined },
+        inningsSummaryHandler: { handle: async () => undefined },
         oversPerInnings: 20,
       }),
       leaseStore,
