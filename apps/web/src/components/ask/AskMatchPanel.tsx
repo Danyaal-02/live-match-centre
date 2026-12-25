@@ -5,6 +5,7 @@ import { useSpeechInput } from "../../hooks/useSpeechInput";
 import { askMatchQuestion } from "../../lib/api/ask.api";
 import { ApiError } from "../../lib/api/client";
 import type { AuthSession } from "../../types";
+import { Button } from "../ui/Button";
 import { Toast } from "../ui/Toast";
 import { QuickPrompts } from "./QuickPrompts";
 import { VoiceInputButton } from "./VoiceInputButton";
@@ -86,13 +87,9 @@ export function AskMatchPanel({ matchId, session }: AskMatchPanelProps) {
           listening={speech.listening}
           onToggle={speech.toggle}
         />
-        <button
-          type="submit"
-          disabled={loading || !question.trim()}
-          className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-pitch-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
+        <Button type="submit" disabled={loading || !question.trim()} className="font-bold">
           {loading ? "…" : "Ask"}
-        </button>
+        </Button>
       </form>
 
       {!speech.supported && (

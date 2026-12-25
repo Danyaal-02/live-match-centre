@@ -1,8 +1,5 @@
 "use client";
 
-import { useState } from "react";
-import { ApiError } from "../../lib/api/client";
-import { simulateMatchAction } from "../../lib/api/matches.api";
 import {
   formatBallBadgeTone,
   formatBallOutcomeLabel,
@@ -11,6 +8,7 @@ import {
 import type { AuthSession, BallRecord, ConnectionState, MatchRecord } from "../../types";
 import { ConnectionBadge } from "../layout/ConnectionBadge";
 import { OfflineBanner } from "../layout/OfflineBanner";
+import { AdminControls } from "./AdminControls";
 import { CycleBanner } from "./CycleBanner";
 import { InningsSummaryCard } from "./InningsSummaryCard";
 
@@ -33,32 +31,8 @@ export function Scoreboard({
   session,
   onRetry,
 }: ScoreboardProps) {
-  const [adminBusy, setAdminBusy] = useState(false);
-  const [adminMessage, setAdminMessage] = useState<string | null>(null);
   const recentSix = balls.slice(-6);
   const latestSummary = match.inningsSummaries[match.inningsSummaries.length - 1] ?? null;
-
-  const isAdmin = session?.user.role === "admin";
-
-  const handleSimulate = async (action: "next" | "start" | "stop") => {
-    if (!session) return;
-    setAdminBusy(true);
-    setAdminMessage(null);
-    try {
-      await simulateMatchAction(match.matchId, session.token, action);
-      setAdminMessage(
-        action === "next"
-          ? "Advanced 1 ball."
-          : action === "start"
-            ? "Simulator resumed cluster-wide."
-            : "Simulator paused cluster-wide.",
-      );
-    } catch (err) {
-      setAdminMessage(err instanceof ApiError ? err.message : "Action failed");
-    } finally {
-      setAdminBusy(false);
-    }
-  };
 
   return (
     <section
@@ -120,41 +94,8 @@ export function Scoreboard({
 
       {latestSummary && <InningsSummaryCard summary={latestSummary} />}
 
-      {isAdmin && (
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
-            Admin
-          </span>
-          <button
-            type="button"
-            disabled={adminBusy}
-            onClick={() => void handleSimulate("next")}
-            className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-pitch-950 hover:bg-emerald-400 disabled:opacity-50"
-          >
-            Next Ball
-          </button>
-          <button
-            type="button"
-            disabled={adminBusy}
-            onClick={() => void handleSimulate("start")}
-            className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-50"
-          >
-            Resume Auto
-          </button>
-          <button
-            type="button"
-            disabled={adminBusy}
-            onClick={() => void handleSimulate("stop")}
-            className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
-          >
-            Pause Auto
-          </button>
-          {adminMessage && (
-            <span className="text-xs text-emerald-200/80" role="status">
-              {adminMessage}
-            </span>
-          )}
-        </div>
+      {session?.user.role === "admin" && (
+        <AdminControls matchId={match.matchId} session={session} />
       )}
     </section>
   );

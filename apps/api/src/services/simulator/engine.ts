@@ -1,11 +1,11 @@
 import { getEnv } from "../../config/env";
 import { getLogger } from "../../config/logger";
-import type { ExtrasType, IBall, WicketType } from "../../models/Ball";
-import type { IMatch, InningsNumber } from "../../models/Match";
+import type { IBall } from "../../models/Ball";
+import type { IMatch } from "../../models/Match";
 import { ballRepository } from "../../repositories/ball.repo";
 import { matchRepository } from "../../repositories/match.repo";
 import type { DeliveryInput, MatchEventEnvelope, SerializedBall, SerializedMatch } from "../../types";
-import { computeDeliveryOutcome, createEmptyScore } from "../../utils/cricketMath";
+import { computeDeliveryOutcome } from "../../utils/cricketMath";
 import { randomId } from "../../utils/crypto";
 import { AppError } from "../../utils/errors";
 import { serializeBall, serializeMatch } from "../../ws/serializer";
@@ -17,66 +17,12 @@ import {
 } from "../ai";
 import { PredictionService, type OverScorer } from "../prediction.service";
 import { publishMatchEvent } from "../pubsub.service";
+import { generateRandomDelivery } from "./delivery";
 import { getLineup } from "./rosters";
+import { resolveMatchTransition } from "./transition";
 
-const WICKET_TYPES: readonly WicketType[] = ["bowled", "caught", "lbw", "run_out", "stumped"];
-
-export function generateRandomDelivery(rng: () => number = Math.random): DeliveryInput {
-  const roll = rng();
-
-  if (roll < 0.06) {
-    return {
-      runsOffBat: 0,
-      extras: { type: "wide", runs: 1 },
-      isWicket: false,
-      wicketType: null,
-    };
-  }
-  if (roll < 0.09) {
-    const batRuns = rng() < 0.5 ? 0 : rng() < 0.75 ? 1 : 4;
-    return {
-      runsOffBat: batRuns,
-      extras: { type: "noball", runs: 1 },
-      isWicket: false,
-      wicketType: null,
-    };
-  }
-  if (roll < 0.12) {
-    const extraType: ExtrasType = rng() < 0.5 ? "bye" : "legbye";
-    return {
-      runsOffBat: 0,
-      extras: { type: extraType, runs: 1 },
-      isWicket: false,
-      wicketType: null,
-    };
-  }
-  if (roll < 0.18) {
-    const wicketIdx = Math.min(WICKET_TYPES.length - 1, Math.floor(rng() * WICKET_TYPES.length));
-    const wicketType = WICKET_TYPES[wicketIdx] ?? "caught";
-    return {
-      runsOffBat: 0,
-      extras: { type: "none", runs: 0 },
-      isWicket: true,
-      wicketType,
-    };
-  }
-  if (roll < 0.42) {
-    return { runsOffBat: 0, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-  }
-  if (roll < 0.72) {
-    return { runsOffBat: 1, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-  }
-  if (roll < 0.82) {
-    return { runsOffBat: 2, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-  }
-  if (roll < 0.84) {
-    return { runsOffBat: 3, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-  }
-  if (roll < 0.95) {
-    return { runsOffBat: 4, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-  }
-  return { runsOffBat: 6, extras: { type: "none", runs: 0 }, isWicket: false, wicketType: null };
-}
+export { generateRandomDelivery } from "./delivery";
+export { resolveMatchTransition, type MatchTransitionResult } from "./transition";
 
 export interface BallEngineStore {
   incrementLastSeq(matchId: string): Promise<IMatch | null>;
@@ -185,17 +131,15 @@ export class BallEngine {
     const seq = matchAfterSeq.lastSeq;
     const cycleId = matchAfterSeq.currentCycleId;
     const innings = matchAfterSeq.innings;
-    const prevScore = matchAfterSeq.score;
-
     const delivery = overrideDelivery ?? generateRandomDelivery(this.rng);
-    const outcome = computeDeliveryOutcome(prevScore, delivery);
+    const outcome = computeDeliveryOutcome(matchAfterSeq.score, delivery);
 
     const battingLineup = getLineup(matchAfterSeq.battingTeam);
     const bowlingLineup = getLineup(matchAfterSeq.bowlingTeam);
-    const batterIdx = Math.min(battingLineup.batters.length - 1, prevScore.wickets);
+    const batterIdx = Math.min(battingLineup.batters.length - 1, matchAfterSeq.score.wickets);
     const bowlerIdx = (outcome.over - 1) % bowlingLineup.bowlers.length;
 
-    const ballDoc: IBall = {
+    const persistedBall = await this.store.createBall({
       matchId,
       cycleId,
       seq,
@@ -205,10 +149,7 @@ export class BallEngine {
       batter: battingLineup.batters[batterIdx] ?? "Batter",
       bowler: bowlingLineup.bowlers[bowlerIdx] ?? "Bowler",
       runsOffBat: delivery.runsOffBat,
-      extras: {
-        type: delivery.extras.type,
-        runs: delivery.extras.runs,
-      },
+      extras: { type: delivery.extras.type, runs: delivery.extras.runs },
       totalRuns: outcome.totalRuns,
       isLegal: outcome.isLegal,
       isWicket: delivery.isWicket,
@@ -216,51 +157,13 @@ export class BallEngine {
       scoreSnapshot: outcome.scoreSnapshot,
       commentary: null,
       timestamp: new Date(),
-    };
+    });
 
-    const persistedBall = await this.store.createBall(ballDoc);
-
-    const maxLegalBalls = this.oversPerInnings * 6;
-    const allOut = outcome.scoreSnapshot.wickets >= 10;
-    const oversComplete = outcome.scoreSnapshot.legalBalls >= maxLegalBalls;
-    const targetChased =
-      innings === 2 &&
-      matchAfterSeq.target !== null &&
-      outcome.scoreSnapshot.runs >= matchAfterSeq.target;
-
-    let inningsEnded = false;
-    let cycleReset = false;
-    let matchUpdate: Partial<IMatch>;
-
-    if (innings === 1 && (allOut || oversComplete)) {
-      inningsEnded = true;
-      matchUpdate = {
-        status: "live",
-        innings: 2 as InningsNumber,
-        battingTeam: matchAfterSeq.teams.b,
-        bowlingTeam: matchAfterSeq.teams.a,
-        target: outcome.scoreSnapshot.runs + 1,
-        score: createEmptyScore(),
-      };
-    } else if (innings === 2 && (allOut || oversComplete || targetChased)) {
-      inningsEnded = true;
-      cycleReset = true;
-      matchUpdate = {
-        status: "live",
-        currentCycleId: cycleId + 1,
-        innings: 1 as InningsNumber,
-        battingTeam: matchAfterSeq.teams.a,
-        bowlingTeam: matchAfterSeq.teams.b,
-        target: null,
-        score: createEmptyScore(),
-      };
-    } else {
-      matchUpdate = {
-        status: "live",
-        score: outcome.scoreSnapshot,
-      };
-    }
-
+    const { inningsEnded, cycleReset, matchUpdate } = resolveMatchTransition(
+      matchAfterSeq,
+      outcome,
+      this.oversPerInnings,
+    );
     const updatedMatch = (await this.store.updateMatch(matchId, matchUpdate)) ?? {
       ...matchAfterSeq,
       ...matchUpdate,
@@ -280,13 +183,7 @@ export class BallEngine {
 
     if (outcome.overCompleted) {
       try {
-        await this.overScorer.scoreCompletedOver({
-          matchId,
-          cycleId,
-          innings,
-          over: outcome.over,
-          seq,
-        });
+        await this.overScorer.scoreCompletedOver({ matchId, cycleId, innings, over: outcome.over, seq });
       } catch (err) {
         logger.error(
           { err, correlationId: tickId, matchId, cycleId, innings, over: outcome.over },
@@ -296,14 +193,12 @@ export class BallEngine {
     }
 
     if (inningsEnded) {
-      void this.inningsSummaryHandler
-        .handle({ matchId, cycleId, innings, seq })
-        .catch((err) => {
-          logger.error(
-            { err, correlationId: tickId, matchId, cycleId, innings },
-            "Failed to generate innings summary",
-          );
-        });
+      void this.inningsSummaryHandler.handle({ matchId, cycleId, innings, seq }).catch((err) => {
+        logger.error(
+          { err, correlationId: tickId, matchId, cycleId, innings },
+          "Failed to generate innings summary",
+        );
+      });
     }
 
     if (cycleReset) {
@@ -311,10 +206,7 @@ export class BallEngine {
         type: "cycle_reset",
         matchId,
         seq,
-        payload: {
-          cycleId: serializedMatch.currentCycleId,
-          match: serializedMatch,
-        },
+        payload: { cycleId: serializedMatch.currentCycleId, match: serializedMatch },
       });
     }
 
@@ -335,11 +227,6 @@ export class BallEngine {
       "Ball processed and published",
     );
 
-    return {
-      ball: serializedBall,
-      match: serializedMatch,
-      inningsEnded,
-      cycleReset,
-    };
+    return { ball: serializedBall, match: serializedMatch, inningsEnded, cycleReset };
   }
 }

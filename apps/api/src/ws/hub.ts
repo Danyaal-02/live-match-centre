@@ -1,5 +1,6 @@
 import type http from "node:http";
 import { WebSocket, WebSocketServer } from "ws";
+import { WS_CLOSE_CODES } from "../config/constants";
 import { getEnv } from "../config/env";
 import { getLogger } from "../config/logger";
 import type { IBall } from "../models/Ball";
@@ -148,7 +149,7 @@ export class MatchWsHub {
           client.ws.readyState === WebSocket.OPEN ||
           client.ws.readyState === WebSocket.CONNECTING
         ) {
-          client.ws.close(1001, "Server shutting down");
+          client.ws.close(WS_CLOSE_CODES.GOING_AWAY, "Server shutting down");
         }
       } catch {
         client.ws.terminate();
@@ -178,7 +179,7 @@ export class MatchWsHub {
     try {
       url = new URL(req.url ?? this.path, "http://localhost");
     } catch {
-      ws.close(1008, "Invalid WebSocket URL");
+      ws.close(WS_CLOSE_CODES.POLICY_VIOLATION, "Invalid WebSocket URL");
       return;
     }
 
@@ -189,7 +190,7 @@ export class MatchWsHub {
 
     if (!parsed.success) {
       logger.warn({ issues: parsed.error.issues }, "Rejected WebSocket handshake");
-      ws.close(1008, "Invalid handshake query parameters");
+      ws.close(WS_CLOSE_CODES.POLICY_VIOLATION, "Invalid handshake query parameters");
       return;
     }
 
@@ -223,7 +224,7 @@ export class MatchWsHub {
       if (!match) {
         this.unregisterClient(state);
         if (ws.readyState === WebSocket.OPEN) {
-          ws.close(1008, "Match not found");
+          ws.close(WS_CLOSE_CODES.POLICY_VIOLATION, "Match not found");
         }
         return;
       }
@@ -240,7 +241,7 @@ export class MatchWsHub {
       logger.error({ err, matchId }, "WebSocket replay failed");
       this.unregisterClient(state);
       if (ws.readyState === WebSocket.OPEN) {
-        ws.close(1011, "Failed to synchronize match stream");
+        ws.close(WS_CLOSE_CODES.INTERNAL_ERROR, "Failed to synchronize match stream");
       }
     }
   }

@@ -28,14 +28,6 @@ class MetricsRegistry {
     this.activeWsConnections = Math.max(0, count);
   }
 
-  incrementActiveWsConnections(): void {
-    this.activeWsConnections += 1;
-  }
-
-  decrementActiveWsConnections(): void {
-    this.activeWsConnections = Math.max(0, this.activeWsConnections - 1);
-  }
-
   recordFanOutLatency(latencyMs: number): void {
     if (!Number.isFinite(latencyMs) || latencyMs < 0) {
       return;

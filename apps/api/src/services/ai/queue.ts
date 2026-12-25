@@ -15,10 +15,6 @@ export class BoundedAsyncQueue {
     return this.pending.length;
   }
 
-  getActiveCount(): number {
-    return this.active;
-  }
-
   getDroppedCount(): number {
     return this.droppedCount;
   }

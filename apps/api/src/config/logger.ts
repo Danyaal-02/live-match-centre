@@ -29,7 +29,3 @@ export function getLogger(): Logger {
   }
   return cachedLogger;
 }
-
-export function createChildLogger(bindings: Record<string, unknown>): Logger {
-  return getLogger().child(bindings);
-}

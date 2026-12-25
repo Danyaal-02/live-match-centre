@@ -1,5 +1,6 @@
 "use client";
 
+import { Button } from "../ui/Button";
 import { Toast } from "../ui/Toast";
 
 export function ChatInput({
@@ -30,13 +31,9 @@ export function ChatInput({
           placeholder="Share your take…"
           className="min-w-0 flex-1 rounded-xl border border-white/15 bg-pitch-800 px-3 py-2 text-sm text-white placeholder:text-emerald-200/40"
         />
-        <button
-          type="submit"
-          disabled={sending || !value.trim()}
-          className="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-pitch-950 hover:bg-emerald-400 disabled:opacity-50"
-        >
+        <Button type="submit" disabled={sending || !value.trim()} className="font-bold">
           {sending ? "…" : "Send"}
-        </button>
+        </Button>
       </div>
       {error && <Toast kind="error" text={error} className="py-1.5" />}
     </form>

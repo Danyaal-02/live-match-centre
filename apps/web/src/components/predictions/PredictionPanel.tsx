@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { ApiError } from "../../lib/api/client";
 import { submitPrediction } from "../../lib/api/predictions.api";
 import type { AuthSession, MatchRecord, PredictionBucket } from "../../types";
+import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Toast } from "../ui/Toast";
 import { OverBucketPicker } from "./OverBucketPicker";
@@ -92,13 +93,13 @@ export function PredictionPanel({ match, session }: PredictionPanelProps) {
 
           <OverBucketPicker value={bucket} onChange={setBucket} />
 
-          <button
+          <Button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-pitch-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="w-full py-2.5 text-sm font-bold"
           >
             {submitting ? "Submitting…" : `Lock Prediction (Over ${over})`}
-          </button>
+          </Button>
 
           {feedback && <Toast kind={feedback.kind} text={feedback.text} />}
         </form>

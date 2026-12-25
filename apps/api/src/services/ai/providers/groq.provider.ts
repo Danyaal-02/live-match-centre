@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from "./gemini.provider";
+import { fetchWithTimeout } from "../../../utils/http";
 
 export async function callGroqText(
   systemPrompt: string,

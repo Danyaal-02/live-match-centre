@@ -10,6 +10,13 @@ export const SHUTDOWN_TIMEOUT_MS = 10_000;
 export const MAX_LATENCY_SAMPLES = 500;
 export const DEFAULT_SNAPSHOT_BALL_LIMIT = 20;
 
+export const WS_CLOSE_CODES = {
+  GOING_AWAY: 1001,
+  POLICY_VIOLATION: 1008,
+  INTERNAL_ERROR: 1011,
+  TRY_AGAIN_LATER: 1013,
+} as const;
+
 export const PREDICTION_BUCKETS = ["0-5", "6-10", "11+"] as const;
 
 export const INSUFFICIENT_DATA_ANSWER =

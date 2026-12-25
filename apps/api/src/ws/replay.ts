@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { DEFAULT_SNAPSHOT_BALL_LIMIT } from "../config/constants";
+import { DEFAULT_SNAPSHOT_BALL_LIMIT, WS_CLOSE_CODES } from "../config/constants";
 import { getLogger } from "../config/logger";
 import type { IBall } from "../models/Ball";
 import type { IMatch } from "../models/Match";
@@ -36,7 +36,7 @@ export function enqueueClientBuffer(
     );
     onOverflow(client);
     if (client.ws.readyState === WebSocket.OPEN) {
-      client.ws.close(1013, "Client buffer overflow");
+      client.ws.close(WS_CLOSE_CODES.TRY_AGAIN_LATER, "Client buffer overflow");
     }
     return;
   }

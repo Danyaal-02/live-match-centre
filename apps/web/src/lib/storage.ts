@@ -86,16 +86,3 @@ export function writeOfflineSnapshot(
     // Ignore storage quota errors cleanly.
   }
 }
-
-export function getLastStoredSeq(matchId: string): number {
-  if (typeof window === "undefined") {
-    return 0;
-  }
-  try {
-    const raw = window.localStorage.getItem(seqKey(matchId));
-    const parsed = raw ? Number(raw) : 0;
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
-  } catch {
-    return 0;
-  }
-}

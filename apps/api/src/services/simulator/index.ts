@@ -81,10 +81,6 @@ export class DemoSimulator {
     return this.hasLease;
   }
 
-  async isClusterPaused(): Promise<boolean> {
-    return this.pauseStore.isPaused(this.pausedKey);
-  }
-
   start(): boolean {
     if (this.running) {
       return false;

@@ -25,7 +25,7 @@ krikbuzz-live/
 │   │   ├── src/
 │   │   │   ├── config/                # env.ts (Zod fail-fast), db.ts, redis.ts, logger.ts (pino), constants.ts
 │   │   │   ├── types/                 # Shared domain types, Express augmentations, WS wire contracts
-│   │   │   ├── utils/                 # asyncHandler.ts, errors.ts (AppError), crypto.ts, cricketMath.ts, time.ts
+│   │   │   ├── utils/                 # asyncHandler.ts, errors.ts (AppError), crypto.ts, cricketMath.ts, http.ts, time.ts
 │   │   │   ├── models/                # Mongoose schemas & indexes (User, Match, Ball, Prediction, ChatMessage)
 │   │   │   │   └── index.ts
 │   │   │   ├── repositories/          # Data-access layer (isolates Mongoose queries & aggregations)
@@ -62,7 +62,9 @@ krikbuzz-live/
 │   │   │   │   ├── seed.service.ts    # Idempotent admin + "demo" match seeding
 │   │   │   │   ├── simulator/
 │   │   │   │   │   ├── lock.ts        # Redis single-leader lease (NX PX + Lua renew/release)
-│   │   │   │   │   ├── engine.ts      # Ball outcome generator, innings rollover, cycle_reset
+│   │   │   │   │   ├── delivery.ts    # Pure random delivery generator
+│   │   │   │   │   ├── transition.ts  # Pure innings rollover & cycle_reset transition
+│   │   │   │   │   ├── engine.ts      # BallEngine orchestration
 │   │   │   │   │   ├── rosters.ts     # Demo teams, batters, bowlers
 │   │   │   │   │   └── index.ts       # Start/stop/pause/next orchestration
 │   │   │   │   └── ai/
@@ -70,10 +72,15 @@ krikbuzz-live/
 │   │   │   │       │   ├── gemini.provider.ts
 │   │   │   │       │   ├── groq.provider.ts
 │   │   │   │       │   └── fallback.provider.ts  # Deterministic templates & regex rules
+│   │   │   │       ├── providerRunner.ts # Timeout + fallback chain runner
+│   │   │   │       ├── commentary.ts  # Ball commentary & bounded CommentaryQueue
+│   │   │   │       ├── moderation.ts  # Sync regex + LLM chat moderation
+│   │   │   │       ├── ask.ts         # Grounded match Q&A handler
+│   │   │   │       ├── summary.ts     # Innings summary & InningsSummaryService
 │   │   │   │       ├── prompts.ts     # Commentary, moderation, Ask (grounding), summary prompts
 │   │   │   │       ├── circuitBreaker.ts
 │   │   │   │       ├── queue.ts       # Bounded async commentary queue
-│   │   │   │       └── index.ts       # Provider-agnostic facade (timeouts + fallback chain)
+│   │   │   │       └── index.ts       # Thin public re-export facade
 │   │   │   ├── controllers/           # Thin HTTP adapters (parse validated req → call service → res)
 │   │   │   │   ├── health.controller.ts
 │   │   │   │   ├── auth.controller.ts
@@ -117,16 +124,15 @@ krikbuzz-live/
 │       │   │   └── matches/[id]/page.tsx
 │       │   ├── components/
 │       │   │   ├── ui/                # Reusable primitives (Button, Card, Badge, Skeleton, Toast, Tabs)
-│       │   │   ├── layout/            # Header, ConnectionBadge, OfflineBanner, NavBar
-│       │   │   ├── match/             # Scoreboard, BallFeed, BallItem, InningsSummaryCard, CycleBanner
+│       │   │   ├── layout/            # Header, ConnectionBadge, OfflineBanner, NavBar, ServiceWorkerRegistrar
+│       │   │   ├── match/             # Scoreboard, AdminControls, BallFeed, BallItem, InningsSummaryCard, CycleBanner, MatchCentreClient
 │       │   │   ├── predictions/       # PredictionPanel, OverBucketPicker, Leaderboard
 │       │   │   ├── chat/              # ChatPanel, ChatMessageItem, ChatInput
 │       │   │   └── ask/               # AskMatchPanel, VoiceInputButton, QuickPrompts
 │       │   ├── hooks/
 │       │   │   ├── useMatchSocket.ts  # Exponential backoff + jitter + since=<seq> replay
 │       │   │   ├── useAuth.ts         # Session state, login/signup/logout
-│       │   │   ├── useSpeechInput.ts  # Web Speech API wrapper + graceful fallback
-│       │   │   └── useOfflineStatus.ts
+│       │   │   └── useSpeechInput.ts  # Web Speech API wrapper + graceful fallback
 │       │   ├── lib/
 │       │   │   ├── api/               # Domain-split typed fetch clients
 │       │   │   │   ├── client.ts      # Base fetch wrapper (auth header, error parsing)
@@ -136,11 +142,12 @@ krikbuzz-live/
 │       │   │   │   ├── chat.api.ts
 │       │   │   │   └── ask.api.ts
 │       │   │   ├── env.ts             # Validated NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
-│       │   │   ├── storage.ts         # Safe localStorage helpers (token, lastSeq)
+│       │   │   ├── storage.ts         # Safe localStorage helpers (session, offline snapshot, lastSeq)
+│       │   │   ├── wsReducer.ts       # Pure WS event reducer (unit-testable)
 │       │   │   └── format.ts          # Overs, run rate, relative time formatters
 │       │   └── types/                 # Frontend API & WS event contracts
 │       ├── tests/
-│       │   ├── unit/                  # formatters, WS state/backoff helpers
+│       │   ├── unit/                  # config, storage, API client, PWA assets, wsReducer
 │       │   └── components/            # Scoreboard, PredictionPanel, AskMatch
 │       ├── Dockerfile                 # Multi-stage, non-root
 │       └── package.json
@@ -318,7 +325,7 @@ krikbuzz-live/
 
 ## 7. AI Layer & Grounding Guardrails
 
-Module `apps/api/src/services/ai/` (`index.ts` facade + `providers/` + `prompts.ts` + `circuitBreaker.ts` + `queue.ts`):
+Module `apps/api/src/services/ai/` (`index.ts` facade + `providerRunner.ts` + `commentary.ts` + `moderation.ts` + `ask.ts` + `summary.ts` + `providers/` + `prompts.ts` + `circuitBreaker.ts` + `queue.ts`):
 - Reads `AI_PROVIDER` (`"gemini" | "groq" | "fallback"`), `GEMINI_API_KEY`, `GROQ_API_KEY`.
 - Hard timeouts: **`2.5s`** for chat moderation, **`5s`** for commentary/Q&A/innings summaries.
 - Bounded async queue (`queue.ts`) for commentary generation so a slow LLM never piles up memory.

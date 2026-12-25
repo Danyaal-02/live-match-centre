@@ -1,7 +1,7 @@
 import type { BallRecord } from "../types";
 
-export const BASE_BACKOFF_MS = 500;
-export const MAX_BACKOFF_MS = 15_000;
+const BASE_BACKOFF_MS = 500;
+const MAX_BACKOFF_MS = 15_000;
 
 export function formatOverLabel(ball: Pick<BallRecord, "over" | "ballInOver" | "scoreSnapshot">): string {
   return ball.ballInOver !== null

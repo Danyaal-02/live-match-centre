@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
 import { loginUser, signupUser } from "@/lib/api/auth.api";
 import { ApiError } from "@/lib/api/client";
@@ -140,17 +141,17 @@ export default function LoginPage() {
             </p>
           )}
 
-          <button
+          <Button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-emerald-500 px-4 py-2.5 text-sm font-bold text-pitch-950 hover:bg-emerald-400 disabled:opacity-50"
+            className="w-full py-2.5 text-sm font-bold"
           >
             {submitting
               ? "Please wait…"
               : mode === "signup"
                 ? "Create Fan Account"
                 : "Sign In"}
-          </button>
+          </Button>
         </form>
 
         <p className="mt-5 text-center text-xs text-emerald-200/60">
