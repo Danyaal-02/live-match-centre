@@ -1,0 +1,27 @@
+{
+  "name": "@krikbuzz/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live mobile-first Next.js web client",
+  "scripts": {
+    "dev": "next dev -p 3000",
+    "build": "next build",
+    "postbuild": "node -e \"const fs=require('node:fs'); fs.cpSync('public','.next/standalone/apps/web/public',{recursive:true}); fs.cpSync('.next/static','.next/standalone/apps/web/.next/static',{recursive:true});\"",
+    "typecheck": "tsc --noEmit",
+    "start": "node .next/standalone/apps/web/server.js"
+  },
+  "dependencies": {
+    "next": "^15.1.6",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3"
+  }
+}
