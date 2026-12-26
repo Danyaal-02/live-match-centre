@@ -23,11 +23,15 @@ export interface WicketPushPayload {
   seq: number;
 }
 
+export interface PushSendResult {
+  statusCode?: number;
+}
+
 export interface PushSender {
   send(
     subscription: Pick<IPushSubscription, "endpoint" | "keys">,
     payload: string,
-  ): Promise<void>;
+  ): Promise<PushSendResult | void>;
 }
 
 export interface VapidConfig {
@@ -59,7 +63,7 @@ class DefaultWebPushSender implements PushSender {
   async send(
     subscription: Pick<IPushSubscription, "endpoint" | "keys">,
     payload: string,
-  ): Promise<void> {
+  ): Promise<PushSendResult | void> {
     const { publicKey, privateKey, subject } = this.getVapidKeys();
     if (!publicKey || !privateKey) {
       return;
@@ -69,7 +73,7 @@ class DefaultWebPushSender implements PushSender {
       webpush.setVapidDetails(subject, publicKey, privateKey);
       this.configuredKeyPair = pairKey;
     }
-    await webpush.sendNotification(
+    const result = await webpush.sendNotification(
       {
         endpoint: subscription.endpoint,
         keys: {
@@ -78,8 +82,9 @@ class DefaultWebPushSender implements PushSender {
         },
       },
       payload,
-      { TTL: 60 },
+      { TTL: 60, urgency: "high" },
     );
+    return { statusCode: result.statusCode };
   }
 }
 
@@ -171,7 +176,15 @@ export class NotificationService implements WicketNotifier {
 
     await Promise.allSettled(
       outcomes.map(async (result, index) => {
-        if (result.status !== "rejected") {
+        if (result.status === "fulfilled") {
+          const statusCode =
+            result.value && typeof result.value.statusCode === "number"
+              ? result.value.statusCode
+              : undefined;
+          logger.info(
+            { matchId: ball.matchId, seq: ball.seq, statusCode },
+            "Wicket push notification sent",
+          );
           return;
         }
         const sub = subscriptions[index];
@@ -179,13 +192,13 @@ export class NotificationService implements WicketNotifier {
         if (sub && (statusCode === 404 || statusCode === 410)) {
           await this.store.deleteByEndpoint(sub.endpoint);
           logger.info(
-            { matchId: ball.matchId, statusCode },
+            { matchId: ball.matchId, seq: ball.seq, statusCode },
             "Removed expired push subscription",
           );
           return;
         }
         logger.warn(
-          { err: result.reason, matchId: ball.matchId, statusCode },
+          { err: result.reason, matchId: ball.matchId, seq: ball.seq, statusCode },
           "Failed to deliver wicket push notification",
         );
       }),

@@ -1,4 +1,4 @@
-const CACHE_NAME = "krikbuzz-live-v1";
+const CACHE_NAME = "krikbuzz-live-v2";
 const STATIC_ASSETS = ["/", "/manifest.json", "/icons/icon-192.svg", "/icons/icon-512.svg"];
 
 self.addEventListener("install", (event) => {
@@ -29,6 +29,15 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.protocol !== "http:" && url.protocol !== "https:") {
+    return;
+  }
+
+  // Bypass Next.js dev/HMR assets and internal endpoints to prevent stale caching or broken HMR.
+  if (
+    url.pathname.startsWith("/_next/") ||
+    url.pathname.includes("webpack-hmr") ||
+    url.pathname.includes("__nextjs")
+  ) {
     return;
   }
 
