@@ -25,3 +25,8 @@ export {
   type PredictionPoints,
 } from "./Prediction";
 export { ChatMessage, type IChatMessage, type ChatMessageDocument } from "./ChatMessage";
+export {
+  PushSubscription,
+  type IPushSubscription,
+  type PushSubscriptionDocument,
+} from "./PushSubscription";

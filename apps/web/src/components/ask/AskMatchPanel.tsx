@@ -1,10 +1,14 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { useForm } from "react-hook-form";
+import { useAuthContext } from "../../context/AuthContext";
 import { useSpeechInput } from "../../hooks/useSpeechInput";
 import { askMatchQuestion } from "../../lib/api/ask.api";
 import { ApiError } from "../../lib/api/client";
-import type { AuthSession } from "../../types";
+import { askFormSchema, type AskFormValues } from "../../lib/schemas";
 import { Button } from "../ui/Button";
 import { Toast } from "../ui/Toast";
 import { QuickPrompts } from "./QuickPrompts";
@@ -12,37 +16,44 @@ import { VoiceInputButton } from "./VoiceInputButton";
 
 interface AskMatchPanelProps {
   matchId: string;
-  session: AuthSession | null;
 }
 
-export function AskMatchPanel({ matchId, session }: AskMatchPanelProps) {
-  const [question, setQuestion] = useState("");
+export function AskMatchPanel({ matchId }: AskMatchPanelProps) {
+  const { session } = useAuthContext();
   const [answer, setAnswer] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
 
-  const submitQuestion = async (q: string) => {
-    const trimmed = q.trim();
-    if (!trimmed) return;
-    setLoading(true);
-    setError(null);
-    setAnswer(null);
-    try {
-      const response = await askMatchQuestion(matchId, trimmed, session?.token);
-      setAnswer(response);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach match analyst.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const speech = useSpeechInput((transcript) => {
-    setQuestion(transcript);
-    void submitQuestion(transcript);
+  const form = useForm<AskFormValues>({
+    resolver: zodResolver(askFormSchema),
+    defaultValues: { question: "" },
   });
 
-  const displayError = error ?? speech.speechError;
+  const questionValue = form.watch("question");
+
+  const mutation = useMutation({
+    mutationFn: async (trimmed: string) => askMatchQuestion(matchId, trimmed, session?.token),
+    onMutate: () => {
+      setApiError(null);
+      setAnswer(null);
+    },
+    onSuccess: (response) => {
+      setAnswer(response);
+    },
+    onError: (err) => {
+      setApiError(err instanceof ApiError ? err.message : "Could not reach match analyst.");
+    },
+  });
+
+  const speech = useSpeechInput((transcript) => {
+    form.setValue("question", transcript, { shouldValidate: true });
+    const parsed = askFormSchema.safeParse({ question: transcript });
+    if (parsed.success) {
+      mutation.mutate(parsed.data.question);
+    }
+  });
+
+  const validationError = form.formState.errors.question?.message ?? null;
+  const displayError = apiError ?? validationError ?? speech.speechError;
 
   return (
     <section
@@ -58,16 +69,14 @@ export function AskMatchPanel({ matchId, session }: AskMatchPanelProps) {
 
       <QuickPrompts
         onSelect={(sample) => {
-          setQuestion(sample);
-          void submitQuestion(sample);
+          form.setValue("question", sample, { shouldValidate: true });
+          mutation.mutate(sample);
         }}
       />
 
       <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submitQuestion(question);
-        }}
+        onSubmit={form.handleSubmit((values) => mutation.mutate(values.question))}
+        noValidate
         className="mt-3 flex gap-2"
       >
         <label htmlFor="ask-input" className="sr-only">
@@ -77,8 +86,8 @@ export function AskMatchPanel({ matchId, session }: AskMatchPanelProps) {
           id="ask-input"
           type="text"
           maxLength={500}
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
+          aria-invalid={Boolean(form.formState.errors.question)}
+          {...form.register("question")}
           placeholder="Ask about scores, batters, wickets…"
           className="min-w-0 flex-1 rounded-xl border border-white/15 bg-pitch-800 px-3 py-2 text-sm text-white placeholder:text-emerald-200/40"
         />
@@ -87,8 +96,8 @@ export function AskMatchPanel({ matchId, session }: AskMatchPanelProps) {
           listening={speech.listening}
           onToggle={speech.toggle}
         />
-        <Button type="submit" disabled={loading || !question.trim()} className="font-bold">
-          {loading ? "…" : "Ask"}
+        <Button type="submit" disabled={mutation.isPending || !questionValue.trim()} className="font-bold">
+          {mutation.isPending ? "…" : "Ask"}
         </Button>
       </form>
 

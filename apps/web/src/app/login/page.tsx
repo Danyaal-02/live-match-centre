@@ -1,41 +1,75 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { useForm, type Resolver } from "react-hook-form";
 import { Button } from "@/components/ui/Button";
 import { useAuth } from "@/hooks/useAuth";
 import { loginUser, signupUser } from "@/lib/api/auth.api";
 import { ApiError } from "@/lib/api/client";
+import { loginFormSchema, signupFormSchema } from "@/lib/schemas";
+
+interface AuthFormFields {
+  name?: string;
+  email: string;
+  password: string;
+}
 
 export default function LoginPage() {
   const router = useRouter();
   const { signIn } = useAuth();
   const [mode, setMode] = useState<"login" | "signup">("login");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [apiError, setApiError] = useState<string | null>(null);
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSubmitting(true);
-    setError(null);
+  const resolver = useMemo<Resolver<AuthFormFields>>(
+    () =>
+      (mode === "signup"
+        ? zodResolver(signupFormSchema)
+        : zodResolver(loginFormSchema)) as Resolver<AuthFormFields>,
+    [mode],
+  );
 
-    try {
-      const session =
-        mode === "signup"
-          ? await signupUser({ name: name.trim(), email: email.trim(), password })
-          : await loginUser({ email: email.trim(), password });
+  const form = useForm<AuthFormFields>({
+    resolver,
+    defaultValues: { name: "", email: "", password: "" },
+  });
+
+  const authMutation = useMutation({
+    mutationFn: async (values: AuthFormFields) => {
+      if (mode === "signup") {
+        return signupUser({
+          name: (values.name ?? "").trim(),
+          email: values.email.trim(),
+          password: values.password,
+        });
+      }
+      return loginUser({ email: values.email.trim(), password: values.password });
+    },
+    onMutate: () => setApiError(null),
+    onSuccess: (session) => {
       signIn(session);
       router.push("/matches/demo");
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Authentication failed. Please retry.");
-    } finally {
-      setSubmitting(false);
-    }
+    },
+    onError: (err) => {
+      setApiError(err instanceof ApiError ? err.message : "Authentication failed. Please retry.");
+    },
+  });
+
+  const switchMode = (nextMode: "login" | "signup") => {
+    setMode(nextMode);
+    setApiError(null);
+    form.clearErrors();
   };
+
+  const firstFieldError =
+    form.formState.errors.name?.message ??
+    form.formState.errors.email?.message ??
+    form.formState.errors.password?.message ??
+    null;
+  const errorMessage = apiError ?? firstFieldError;
 
   return (
     <div className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-4 py-10">
@@ -56,10 +90,7 @@ export default function LoginPage() {
             type="button"
             role="tab"
             aria-selected={mode === "login"}
-            onClick={() => {
-              setMode("login");
-              setError(null);
-            }}
+            onClick={() => switchMode("login")}
             className={`rounded-lg py-2 text-xs font-bold transition ${
               mode === "login" ? "bg-emerald-500 text-pitch-950" : "text-emerald-100/75"
             }`}
@@ -70,10 +101,7 @@ export default function LoginPage() {
             type="button"
             role="tab"
             aria-selected={mode === "signup"}
-            onClick={() => {
-              setMode("signup");
-              setError(null);
-            }}
+            onClick={() => switchMode("signup")}
             className={`rounded-lg py-2 text-xs font-bold transition ${
               mode === "signup" ? "bg-emerald-500 text-pitch-950" : "text-emerald-100/75"
             }`}
@@ -82,7 +110,11 @@ export default function LoginPage() {
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+        <form
+          onSubmit={form.handleSubmit((values) => authMutation.mutate(values))}
+          noValidate
+          className="mt-5 space-y-4"
+        >
           {mode === "signup" && (
             <div>
               <label htmlFor="auth-name" className="block text-xs font-medium text-emerald-200">
@@ -92,10 +124,9 @@ export default function LoginPage() {
                 id="auth-name"
                 type="text"
                 autoComplete="name"
-                required
                 maxLength={80}
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                aria-invalid={Boolean(form.formState.errors.name)}
+                {...form.register("name")}
                 className="mt-1 w-full rounded-xl border border-white/15 bg-pitch-800 px-3 py-2.5 text-sm text-white"
               />
             </div>
@@ -109,9 +140,8 @@ export default function LoginPage() {
               id="auth-email"
               type="email"
               autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              aria-invalid={Boolean(form.formState.errors.email)}
+              {...form.register("email")}
               className="mt-1 w-full rounded-xl border border-white/15 bg-pitch-800 px-3 py-2.5 text-sm text-white"
             />
           </div>
@@ -124,29 +154,27 @@ export default function LoginPage() {
               id="auth-password"
               type="password"
               autoComplete={mode === "signup" ? "new-password" : "current-password"}
-              required
-              minLength={mode === "signup" ? 8 : 1}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              aria-invalid={Boolean(form.formState.errors.password)}
+              {...form.register("password")}
               className="mt-1 w-full rounded-xl border border-white/15 bg-pitch-800 px-3 py-2.5 text-sm text-white"
             />
           </div>
 
-          {error && (
+          {errorMessage && (
             <p
               role="alert"
               className="rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
             >
-              {error}
+              {errorMessage}
             </p>
           )}
 
           <Button
             type="submit"
-            disabled={submitting}
+            disabled={authMutation.isPending}
             className="w-full py-2.5 text-sm font-bold"
           >
-            {submitting
+            {authMutation.isPending
               ? "Please wait…"
               : mode === "signup"
                 ? "Create Fan Account"

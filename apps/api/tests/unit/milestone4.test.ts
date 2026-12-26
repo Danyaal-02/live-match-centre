@@ -340,6 +340,11 @@ describe("Milestone 4 — provider fallback chain, commentary, Ask Q&A & innings
     assert.match(batterAns.answer, /R\. Sharma/);
     assert.match(batterAns.answer, /16/);
 
+    const topScorerAns = await answerMatchQuestion("Who is the top scorer?", context);
+    assert.match(topScorerAns.answer, /R\. Sharma/);
+    assert.match(topScorerAns.answer, /16/);
+    assert.match(topScorerAns.answer, /balls/);
+
     const bowlerAns = await answerMatchQuestion("Who is the top bowler?", context);
     assert.match(bowlerAns.answer, /M\. Starc/);
 

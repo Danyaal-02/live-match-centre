@@ -92,6 +92,16 @@ const envSchema = z.object({
   AI_CIRCUIT_BREAKER_THRESHOLD: z.coerce.number().int().min(1).max(20).default(3),
   AI_CIRCUIT_BREAKER_COOLDOWN_MS: z.coerce.number().int().min(1_000).max(300_000).default(30_000),
   AI_COMMENTARY_QUEUE_MAX: z.coerce.number().int().min(1).max(500).default(50),
+
+  VAPID_PUBLIC_KEY: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().optional(),
+  ),
+  VAPID_PRIVATE_KEY: z.preprocess(
+    (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    z.string().trim().optional(),
+  ),
+  VAPID_SUBJECT: z.string().trim().min(1).default("mailto:admin@krikbuzz.local"),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -55,7 +55,6 @@ export function MatchCentreClient({ matchId }: { matchId: string }) {
               connectionState={socket.connectionState}
               isShowingOfflineCache={socket.isShowingOfflineCache}
               offlineSavedAt={socket.offlineSavedAt}
-              session={session}
               onRetry={socket.retryNow}
             />
 
@@ -67,49 +66,29 @@ export function MatchCentreClient({ matchId }: { matchId: string }) {
               className="lg:hidden"
             />
 
-            <div className="lg:hidden">
-              {activeTab === "feed" && (
-                <BallFeed balls={socket.balls} isLoading={!socket.match} />
-              )}
-              {activeTab === "predict" && (
-                <PredictionPanel match={socket.match} session={session} />
-              )}
-              {activeTab === "leaderboard" && (
-                <Leaderboard
-                  matchId={matchId}
-                  liveLeaderboard={socket.liveLeaderboard}
-                  leaderboardVersion={socket.leaderboardVersion}
-                />
-              )}
-              {activeTab === "chat" && (
-                <ChatPanel
-                  matchId={matchId}
-                  session={session}
-                  messages={socket.chatMessages}
-                  onSent={socket.appendLocalChat}
-                />
-              )}
-              {activeTab === "ask" && <AskMatchPanel matchId={matchId} session={session} />}
-            </div>
-
-            <div className="hidden gap-4 lg:grid lg:grid-cols-12">
-              <div className="space-y-4 lg:col-span-7">
-                <AskMatchPanel matchId={matchId} session={session} />
-                <BallFeed balls={socket.balls} isLoading={!socket.match} />
+            <div className="lg:grid lg:grid-cols-12 lg:gap-4">
+              <div className="contents lg:col-span-7 lg:block lg:space-y-4">
+                <div className={activeTab === "ask" ? "block" : "hidden lg:block"}>
+                  <AskMatchPanel matchId={matchId} />
+                </div>
+                <div className={activeTab === "feed" ? "block" : "hidden lg:block"}>
+                  <BallFeed balls={socket.balls} isLoading={!socket.match} />
+                </div>
               </div>
-              <div className="space-y-4 lg:col-span-5">
-                <PredictionPanel match={socket.match} session={session} />
-                <Leaderboard
-                  matchId={matchId}
-                  liveLeaderboard={socket.liveLeaderboard}
-                  leaderboardVersion={socket.leaderboardVersion}
-                />
-                <ChatPanel
-                  matchId={matchId}
-                  session={session}
-                  messages={socket.chatMessages}
-                  onSent={socket.appendLocalChat}
-                />
+              <div className="contents lg:col-span-5 lg:block lg:space-y-4">
+                <div className={activeTab === "predict" ? "block" : "hidden lg:block"}>
+                  <PredictionPanel match={socket.match} />
+                </div>
+                <div className={activeTab === "leaderboard" ? "block" : "hidden lg:block"}>
+                  <Leaderboard matchId={matchId} />
+                </div>
+                <div className={activeTab === "chat" ? "block" : "hidden lg:block"}>
+                  <ChatPanel
+                    matchId={matchId}
+                    messages={socket.chatMessages}
+                    onSent={socket.appendLocalChat}
+                  />
+                </div>
               </div>
             </div>
           </>

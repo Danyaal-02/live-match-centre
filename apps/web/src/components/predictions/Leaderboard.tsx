@@ -1,55 +1,28 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { fetchLeaderboard } from "../../lib/api/predictions.api";
-import type { LeaderboardEntry } from "../../types";
+import { queryKeys } from "../../lib/queryKeys";
 import { Card } from "../ui/Card";
 import { Skeleton } from "../ui/Skeleton";
 
 interface LeaderboardProps {
   matchId: string;
-  liveLeaderboard: LeaderboardEntry[] | null;
-  leaderboardVersion: number;
 }
 
-export function Leaderboard({ matchId, liveLeaderboard, leaderboardVersion }: LeaderboardProps) {
+export function Leaderboard({ matchId }: LeaderboardProps) {
   const [cycle, setCycle] = useState<"all" | "current">("all");
-  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data: entries = [],
+    isLoading: loading,
+    isError,
+  } = useQuery({
+    queryKey: queryKeys.leaderboard(matchId, cycle),
+    queryFn: () => fetchLeaderboard(matchId, cycle),
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    fetchLeaderboard(matchId, cycle)
-      .then((rows) => {
-        if (!cancelled) {
-          setEntries(rows);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError("Could not load leaderboard.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [matchId, cycle, leaderboardVersion]);
-
-  useEffect(() => {
-    if (cycle === "all" && liveLeaderboard) {
-      setEntries(liveLeaderboard);
-      setLoading(false);
-    }
-  }, [cycle, liveLeaderboard]);
+  const error = isError ? "Could not load leaderboard." : null;
 
   return (
     <Card aria-label="Prediction leaderboard">

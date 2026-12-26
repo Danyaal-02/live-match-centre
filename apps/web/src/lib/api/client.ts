@@ -17,7 +17,7 @@ export class ApiError extends Error {
 export async function requestJson<T>(
   path: string,
   options: {
-    method?: "GET" | "POST";
+    method?: "GET" | "POST" | "DELETE";
     body?: unknown;
     token?: string | null;
   } = {},

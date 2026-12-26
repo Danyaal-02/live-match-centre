@@ -20,16 +20,23 @@ export function createRequestLogger() {
       res.setHeader(CORRELATION_ID_HEADER, id);
       return id;
     },
+    customLogLevel(req, res, err) {
+      if (err || res.statusCode >= 500) {
+        return "error";
+      }
+      if (req.url === "/api/health" || req.url === "/api/ready") {
+        return "debug";
+      }
+      if (res.statusCode >= 400) {
+        return "warn";
+      }
+      return "info";
+    },
     customProps(req) {
       return {
         requestId: req.id,
         correlationId: req.id,
       };
-    },
-    autoLogging: {
-      ignore(req) {
-        return req.url === "/api/health";
-      },
     },
   });
 }

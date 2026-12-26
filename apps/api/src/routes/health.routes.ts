@@ -12,6 +12,7 @@ export function createHealthRouter(deps: HealthControllerDeps = {}) {
   router.get("/health", controller.health);
   router.get("/ready", asyncHandler(controller.ready));
   router.get("/metrics", controller.metrics);
+  router.get("/metrics/prometheus", asyncHandler(controller.prometheusMetrics));
 
   return router;
 }

@@ -15,6 +15,7 @@ import {
   type CommentaryScheduler,
   type InningsSummaryHandler,
 } from "../ai";
+import { notificationService, type WicketNotifier } from "../notification.service";
 import { PredictionService, type OverScorer } from "../prediction.service";
 import { publishMatchEvent } from "../pubsub.service";
 import { generateRandomDelivery } from "./delivery";
@@ -67,6 +68,7 @@ export interface BallEngineOptions {
   overScorer?: OverScorer;
   commentaryScheduler?: CommentaryScheduler;
   inningsSummaryHandler?: InningsSummaryHandler;
+  wicketNotifier?: WicketNotifier;
   oversPerInnings?: number;
   rng?: () => number;
 }
@@ -77,6 +79,7 @@ export class BallEngine {
   private readonly overScorer: OverScorer;
   private readonly commentaryScheduler: CommentaryScheduler;
   private readonly inningsSummaryHandler: InningsSummaryHandler;
+  private readonly wicketNotifier: WicketNotifier;
   private readonly oversPerInnings: number;
   private readonly rng: () => number;
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -87,6 +90,7 @@ export class BallEngine {
     this.overScorer = options.overScorer ?? new PredictionService();
     this.commentaryScheduler = options.commentaryScheduler ?? new CommentaryQueue();
     this.inningsSummaryHandler = options.inningsSummaryHandler ?? new InningsSummaryService();
+    this.wicketNotifier = options.wicketNotifier ?? notificationService;
     this.oversPerInnings = options.oversPerInnings ?? getEnv().SIMULATOR_OVERS_PER_INNINGS;
     this.rng = options.rng ?? Math.random;
   }
@@ -180,6 +184,15 @@ export class BallEngine {
     });
 
     this.commentaryScheduler.enqueue(serializedBall);
+
+    if (serializedBall.isWicket) {
+      void this.wicketNotifier.notifyWicket(serializedBall).catch((err) => {
+        logger.error(
+          { err, correlationId: tickId, matchId, seq },
+          "Failed to dispatch wicket push notifications",
+        );
+      });
+    }
 
     if (outcome.overCompleted) {
       try {

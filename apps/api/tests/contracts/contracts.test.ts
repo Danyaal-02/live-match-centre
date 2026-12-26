@@ -11,6 +11,7 @@ import type { IBall } from "../../src/models/Ball";
 import type { IMatch, InningsNumber } from "../../src/models/Match";
 import { User } from "../../src/models/User";
 import express from "express";
+import { createDocsRouter } from "../../src/routes/docs.routes";
 import { createHealthRouter } from "../../src/routes/health.routes";
 import { INSUFFICIENT_DATA_ANSWER, moderateChatMessage } from "../../src/services/ai";
 import { metrics } from "../../src/services/metrics.service";
@@ -347,6 +348,74 @@ describe("Milestone 6 — REST contract tests (all ARCHITECTURE.md endpoints)", 
     assert.equal(typeof mBody.moderationBlocks, "number");
     assert.equal(typeof mBody.aiFallbacks, "number");
     assert.equal(typeof mBody.uptimeSeconds, "number");
+  });
+
+  it("validates GET /api/metrics/prometheus, GET /api/docs.json, GET /api/docs/, and prod guard", async () => {
+    const prom = await fetch(`${baseUrl}/api/metrics/prometheus`);
+    assert.equal(prom.status, 200);
+    assert.match(prom.headers.get("content-type") ?? "", /^text\/plain/);
+    const promText = await prom.text();
+    assert.ok(promText.includes("krikbuzz_ws_active_connections"));
+    assert.ok(promText.includes("krikbuzz_ws_fanout_latency_ms"));
+    assert.ok(promText.includes("krikbuzz_moderation_blocks_total"));
+    assert.ok(promText.includes("krikbuzz_ai_fallbacks_total"));
+    assert.ok(promText.includes("krikbuzz_process_cpu_") || promText.includes("krikbuzz_nodejs_"));
+
+    const docsJson = await fetch(`${baseUrl}/api/docs.json`);
+    assert.equal(docsJson.status, 200);
+    const spec = (await docsJson.json()) as {
+      openapi: string;
+      info: { title: string };
+      paths: Record<string, unknown>;
+    };
+    assert.equal(spec.openapi, "3.0.3");
+    assert.equal(spec.info.title, "Krikbuzz Live API");
+    for (const expectedPath of [
+      "/api/health",
+      "/api/ready",
+      "/api/metrics",
+      "/api/metrics/prometheus",
+      "/api/auth/signup",
+      "/api/auth/login",
+      "/api/matches",
+      "/api/matches/{id}/balls",
+      "/api/matches/{id}/predictions",
+      "/api/matches/{id}/leaderboard",
+      "/api/matches/{id}/chat",
+      "/api/matches/{id}/ask",
+      "/api/matches/{id}/simulate",
+      "/api/notifications/vapid-public-key",
+      "/api/notifications/subscribe",
+      "/api/notifications/unsubscribe",
+    ]) {
+      assert.ok(expectedPath in spec.paths, `OpenAPI spec missing path ${expectedPath}`);
+    }
+
+    const vapidRes = await fetch(`${baseUrl}/api/notifications/vapid-public-key`);
+    assert.equal(vapidRes.status, 200);
+    const vapidBody = (await vapidRes.json()) as { enabled: boolean; publicKey: string | null };
+    assert.equal(typeof vapidBody.enabled, "boolean");
+    assert.ok(vapidBody.publicKey === null || typeof vapidBody.publicKey === "string");
+
+    const docsHtml = await fetch(`${baseUrl}/api/docs/`);
+    assert.equal(docsHtml.status, 200);
+    assert.match(docsHtml.headers.get("content-type") ?? "", /text\/html/);
+    assert.match(docsHtml.headers.get("content-security-policy") ?? "", /unsafe-inline/);
+
+    // Verify prod guard returns 404 when production mode is active.
+    const prodApp = express();
+    prodApp.use("/api", createDocsRouter({ isProduction: () => true }));
+    const prodServer = http.createServer(prodApp);
+    await new Promise<void>((resolve) => prodServer.listen(0, "127.0.0.1", resolve));
+    const prodPort = (prodServer.address() as AddressInfo).port;
+    try {
+      const blockedJson = await fetch(`http://127.0.0.1:${prodPort}/api/docs.json`);
+      assert.equal(blockedJson.status, 404);
+      const blockedHtml = await fetch(`http://127.0.0.1:${prodPort}/api/docs/`);
+      assert.equal(blockedHtml.status, 404);
+    } finally {
+      await new Promise<void>((resolve) => prodServer.close(() => resolve()));
+    }
   });
 
   it("validates POST /api/auth/signup and /api/auth/login contracts (201, 400, 409, 200, 401)", async () => {

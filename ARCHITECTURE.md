@@ -4,15 +4,15 @@
 **Krikbuzz Live** is a mobile-first, real-time cricket match centre engineered to deliver sub-second ball updates, zero-loss reconnect replay, live over predictions, moderated fan chat, and grounded AI commentary/Q&A—built with enterprise production-grade reliability, security, and observability.
 
 ### Finalized Stack
-- **Frontend (`apps/web`):** Next.js (App Router), TypeScript (`strict: true`), Tailwind CSS
-- **Backend (`apps/api`):** Node.js, Express, TypeScript (`strict: true`), native WebSockets (`ws`)
+- **Frontend (`apps/web`):** Next.js (App Router), TypeScript (`strict: true`), Tailwind CSS, TanStack Query (server state), SSR-safe `AuthContext` (session state), React Hook Form + Zod (forms & validation)
+- **Backend (`apps/api`):** Node.js, Express, TypeScript (`strict: true`), native WebSockets (`ws`), `pino` + `pino-http` (structured HTTP logging), `prom-client` (Prometheus metrics), `@asteasolutions/zod-to-openapi` + `swagger-ui-express` (OpenAPI 3.0.3 docs)
 - **Database:** MongoDB with Mongoose
 - **Pub/Sub, Locking & Rate Limiting:** Redis (scales WS hub across 2+ API instances, single-leader simulator lock, and distributed sliding-window chat rate limit)
 - **AI Layer:** Provider-agnostic wrapper (`gemini` primary → `groq` optional → deterministic fallback when no API key is configured, on timeout, or when circuit breaker is open)
 - **Good-to-Have & Bonus Features Included:**
   - **G1:** Multi-instance WebSocket hub scaled across 2 instances (`api-1`, `api-2`) via Redis Pub/Sub
   - **G2:** AI innings summary with 3 highlights on innings completion
-  - **PWA Offline Scorecard:** Service worker caching latest scoreboard & ball snapshot for offline reading
+  - **PWA Offline Scorecard & Wicket Push Alerts:** Service worker caching latest scoreboard & ball snapshot for offline reading, plus optional Web Push (`web-push` + VAPID) notifications for wickets
   - **Voice "Ask the match":** Browser-native Web Speech API (`SpeechRecognition`) feeding `/api/matches/:id/ask`
 
 ---
@@ -23,17 +23,18 @@ krikbuzz-live/
 ├── apps/
 │   ├── api/
 │   │   ├── src/
-│   │   │   ├── config/                # env.ts (Zod fail-fast), db.ts, redis.ts, logger.ts (pino), constants.ts
+│   │   │   ├── config/                # env.ts (Zod fail-fast), db.ts, redis.ts, logger.ts (pino), constants.ts, openapi.ts (zod-to-openapi)
 │   │   │   ├── types/                 # Shared domain types, Express augmentations, WS wire contracts
 │   │   │   ├── utils/                 # asyncHandler.ts, errors.ts (AppError), crypto.ts, cricketMath.ts, http.ts, time.ts
-│   │   │   ├── models/                # Mongoose schemas & indexes (User, Match, Ball, Prediction, ChatMessage)
+│   │   │   ├── models/                # Mongoose schemas & indexes (User, Match, Ball, Prediction, ChatMessage, PushSubscription)
 │   │   │   │   └── index.ts
 │   │   │   ├── repositories/          # Data-access layer (isolates Mongoose queries & aggregations)
 │   │   │   │   ├── user.repo.ts
 │   │   │   │   ├── match.repo.ts
 │   │   │   │   ├── ball.repo.ts
 │   │   │   │   ├── prediction.repo.ts
-│   │   │   │   └── chat.repo.ts
+│   │   │   │   ├── chat.repo.ts
+│   │   │   │   └── push.repo.ts
 │   │   │   ├── schemas/               # Zod request/query/WS-handshake validation schemas
 │   │   │   │   ├── auth.schema.ts
 │   │   │   │   ├── match.schema.ts
@@ -41,9 +42,10 @@ krikbuzz-live/
 │   │   │   │   ├── chat.schema.ts
 │   │   │   │   ├── ask.schema.ts
 │   │   │   │   ├── simulate.schema.ts
+│   │   │   │   ├── notification.schema.ts
 │   │   │   │   └── ws.schema.ts
 │   │   │   ├── middleware/            # Express middleware pipeline
-│   │   │   │   ├── requestId.ts       # correlationId / x-request-id propagation
+│   │   │   │   ├── requestId.ts       # pino-http + correlationId / x-request-id propagation
 │   │   │   │   ├── security.ts        # helmet, strict CORS allowlist, global IP rate limit
 │   │   │   │   ├── auth.ts            # JWT verify (issuer/audience) + optionalAuth
 │   │   │   │   ├── requireAdmin.ts    # RBAC role guard
@@ -57,8 +59,9 @@ krikbuzz-live/
 │   │   │   │   ├── prediction.service.ts
 │   │   │   │   ├── chat.service.ts
 │   │   │   │   ├── stats.service.ts   # MongoDB aggregation pipelines for Ask & summaries
-│   │   │   │   ├── metrics.service.ts # WS counts, latency histograms (p50/p95/p99), counters
+│   │   │   │   ├── metrics.service.ts # WS counts, latency histograms (p50/p95/p99), counters + prom-client registry
 │   │   │   │   ├── pubsub.service.ts  # Redis publish/subscribe + auto-resubscribe + state
+│   │   │   │   ├── notification.service.ts # Optional VAPID Web Push wicket alerts (non-blocking)
 │   │   │   │   ├── seed.service.ts    # Idempotent admin + "demo" match seeding
 │   │   │   │   ├── simulator/
 │   │   │   │   │   ├── lock.ts        # Redis single-leader lease (NX PX + Lua renew/release)
@@ -88,10 +91,13 @@ krikbuzz-live/
 │   │   │   │   ├── prediction.controller.ts
 │   │   │   │   ├── chat.controller.ts
 │   │   │   │   ├── ask.controller.ts
-│   │   │   │   └── simulate.controller.ts
+│   │   │   │   ├── simulate.controller.ts
+│   │   │   │   └── notification.controller.ts
 │   │   │   ├── routes/                # Route registration & middleware wiring only
 │   │   │   │   ├── health.routes.ts
+│   │   │   │   ├── docs.routes.ts     # /api/docs + /api/docs.json (disabled in production)
 │   │   │   │   ├── auth.routes.ts
+│   │   │   │   ├── notification.routes.ts
 │   │   │   │   ├── match.routes.ts
 │   │   │   │   ├── prediction.routes.ts
 │   │   │   │   ├── chat.routes.ts
@@ -123,15 +129,18 @@ krikbuzz-live/
 │       │   │   ├── login/page.tsx
 │       │   │   └── matches/[id]/page.tsx
 │       │   ├── components/
+│       │   │   ├── providers/         # QueryProvider (TanStack Query client wrapper)
 │       │   │   ├── ui/                # Reusable primitives (Button, Card, Badge, Skeleton, Toast, Tabs)
 │       │   │   ├── layout/            # Header, ConnectionBadge, OfflineBanner, NavBar, ServiceWorkerRegistrar
-│       │   │   ├── match/             # Scoreboard, AdminControls, BallFeed, BallItem, InningsSummaryCard, CycleBanner, MatchCentreClient
+│       │   │   ├── match/             # Scoreboard, AdminControls, WicketAlertsToggle, BallFeed, BallItem, InningsSummaryCard, CycleBanner, MatchCentreClient
 │       │   │   ├── predictions/       # PredictionPanel, OverBucketPicker, Leaderboard
 │       │   │   ├── chat/              # ChatPanel, ChatMessageItem, ChatInput
 │       │   │   └── ask/               # AskMatchPanel, VoiceInputButton, QuickPrompts
+│       │   ├── context/
+│       │   │   └── AuthContext.tsx    # SSR-safe session context (localStorage hydrated on mount)
 │       │   ├── hooks/
-│       │   │   ├── useMatchSocket.ts  # Exponential backoff + jitter + since=<seq> replay
-│       │   │   ├── useAuth.ts         # Session state, login/signup/logout
+│       │   │   ├── useMatchSocket.ts  # Exponential backoff + jitter + since=<seq> replay + query cache sync
+│       │   │   ├── useAuth.ts         # Thin delegate over AuthContext
 │       │   │   └── useSpeechInput.ts  # Web Speech API wrapper + graceful fallback
 │       │   ├── lib/
 │       │   │   ├── api/               # Domain-split typed fetch clients
@@ -140,8 +149,11 @@ krikbuzz-live/
 │       │   │   │   ├── matches.api.ts
 │       │   │   │   ├── predictions.api.ts
 │       │   │   │   ├── chat.api.ts
-│       │   │   │   └── ask.api.ts
+│       │   │   │   ├── ask.api.ts
+│       │   │   │   └── notifications.api.ts
 │       │   │   ├── env.ts             # Validated NEXT_PUBLIC_API_URL / NEXT_PUBLIC_WS_URL
+│       │   │   ├── queryKeys.ts       # Centralized TanStack Query key factory
+│       │   │   ├── schemas.ts         # Zod form schemas (login, signup, prediction, chat, ask)
 │       │   │   ├── storage.ts         # Safe localStorage helpers (session, offline snapshot, lastSeq)
 │       │   │   ├── wsReducer.ts       # Pure WS event reducer (unit-testable)
 │       │   │   └── format.ts          # Overs, run rate, relative time formatters
@@ -284,6 +296,9 @@ krikbuzz-live/
 | `GET /api/health` | Public | `200 { "status": "ok" }` (contract liveness probe) |
 | `GET /api/ready` | Public | Pings MongoDB, Redis & pub/sub subscription state; `200` if ready, `503` otherwise |
 | `GET /api/metrics` | Public/Internal | Active WS connections per instance, fan-out latency (`p50`/`p95`/`p99`), moderation blocks, AI fallback count |
+| `GET /api/metrics/prometheus` | Public/Internal | Prometheus text exposition format (`prom-client`: default Node.js metrics + `krikbuzz_*` WS, latency, moderation, AI fallback metrics) |
+| `GET /api/docs` | Dev/Non-Prod | Interactive Swagger UI generated from Zod schemas (`404` when `NODE_ENV=production`) |
+| `GET /api/docs.json` | Dev/Non-Prod | OpenAPI 3.0.3 JSON specification generated via `@asteasolutions/zod-to-openapi` (`404` when `NODE_ENV=production`) |
 | `POST /api/auth/signup` | Public | Body `{ email, password, name }` → `201 { "token": "...", "user": { id, name, email, role: "fan" } }` |
 | `POST /api/auth/login` | Public | Body `{ email, password }` → `200 { "token": "...", "user": { id, name, email, role } }` |
 | `GET /api/matches` | Public | `200 { "matches": [...] }` |
@@ -293,6 +308,9 @@ krikbuzz-live/
 | `POST /api/matches/:id/chat` | Bearer | Body `{ text }`. `429` if rate-limited, `422` if AI moderation flags abuse, `201` on publish. |
 | `POST /api/matches/:id/ask` | Public/Bearer | Body `{ question }` → `200 { "answer": "..." }` grounded strictly in MongoDB stats. |
 | `POST /api/matches/:id/simulate` | Admin only | Triggers next ball (or starts/stops simulator). `401` if unauthenticated, `403` if `role !== "admin"`. |
+| `GET /api/notifications/vapid-public-key` | Public | `200 { "enabled": boolean, "publicKey": string \| null }` (gracefully disabled when VAPID env vars are unset) |
+| `POST /api/notifications/subscribe` | Public/Bearer | Body `{ matchId, subscription: { endpoint, keys: { p256dh, auth } } }` → `201` (upsert by `endpoint`) |
+| `DELETE /api/notifications/unsubscribe` | Public | Body `{ endpoint }` → `200 { "unsubscribed": true, "removed": boolean }` |
 
 ### WebSocket Endpoint
 - URL: `ws://<host>/ws?matchId=<id>&since=<seq>`
@@ -348,7 +366,7 @@ Module `apps/api/src/services/ai/` (`index.ts` facade + `providerRunner.ts` + `c
 
 ## 8. Enterprise Production Standards
 - **Validation & Security:** Zod validation on all HTTP bodies, query params, WS handshakes, and env vars (fail fast on boot). Enable `helmet`, strict CORS allowlist, global IP rate limiting, `bcrypt`/`argon2` hashing, short-lived JWTs with `issuer`/`audience` verification, and sanitized production error responses (no stack traces).
-- **Observability:** `pino` structured JSON logging with `requestId` / `correlationId` propagated across HTTP handlers and simulator ticks.
+- **Observability:** `pino` + `pino-http` structured JSON logging with `requestId` / `correlationId` propagated across HTTP handlers and simulator ticks (health/ready probes logged at `debug`). Metrics exposed in both JSON (`/api/metrics`) and Prometheus text format (`/api/metrics/prometheus`). OpenAPI 3.0.3 docs generated from Zod schemas (`/api/docs`, `/api/docs.json`, disabled in production).
 - **Graceful Shutdown:** Handle `SIGTERM`/`SIGINT` by stopping simulator ticks, closing the WS server with code `1001`, draining HTTP connections, and closing Redis/MongoDB clients cleanly.
 - **Packaging & Quality Gates:** TypeScript `strict: true`, ESLint/Prettier config, non-root multi-stage Dockerfiles, healthchecks in `docker-compose.yml`, automated unit tests, contract tests, and a 50-client cross-instance WS latency test.
 - **Local Dev Note:** `docker-compose.yml` is the standard reproducible setup for `api-1`/`api-2`, though developers may also run local/cloud MongoDB + Redis and start two API terminals (`PORT=4001`, `PORT=4002`) during active development.

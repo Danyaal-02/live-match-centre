@@ -1,10 +1,15 @@
 "use client";
 
+import { zodResolver } from "@hookform/resolvers/zod";
+import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { useAuthContext } from "../../context/AuthContext";
 import { ApiError } from "../../lib/api/client";
 import { submitPrediction } from "../../lib/api/predictions.api";
-import type { AuthSession, MatchRecord, PredictionBucket } from "../../types";
+import { predictionFormSchema, type PredictionFormValues } from "../../lib/schemas";
+import type { MatchRecord } from "../../types";
 import { Button } from "../ui/Button";
 import { Card } from "../ui/Card";
 import { Toast } from "../ui/Toast";
@@ -12,47 +17,59 @@ import { OverBucketPicker } from "./OverBucketPicker";
 
 interface PredictionPanelProps {
   match: MatchRecord;
-  session: AuthSession | null;
 }
 
-export function PredictionPanel({ match, session }: PredictionPanelProps) {
+export function PredictionPanel({ match }: PredictionPanelProps) {
+  const { session } = useAuthContext();
   const nextOpenOver = Math.floor(match.score.legalBalls / 6) + 2;
-  const [over, setOver] = useState<number>(nextOpenOver);
-  const [bucket, setBucket] = useState<PredictionBucket>("6-10");
-  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string } | null>(
     null,
   );
 
-  useEffect(() => {
-    setOver((prev) => (prev < nextOpenOver ? nextOpenOver : prev));
-  }, [nextOpenOver]);
+  const form = useForm<PredictionFormValues>({
+    resolver: zodResolver(predictionFormSchema),
+    defaultValues: { over: nextOpenOver, bucket: "6-10" },
+  });
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!session) return;
-    setSubmitting(true);
-    setFeedback(null);
-    try {
-      const pred = await submitPrediction(match.matchId, session.token, {
+  const watchedOver = form.watch("over");
+  const watchedBucket = form.watch("bucket");
+
+  useEffect(() => {
+    const current = Number(form.getValues("over")) || 1;
+    if (current < nextOpenOver) {
+      form.setValue("over", nextOpenOver);
+    }
+  }, [form, nextOpenOver]);
+
+  const mutation = useMutation({
+    mutationFn: async (values: PredictionFormValues) => {
+      if (!session) {
+        throw new Error("Sign in required");
+      }
+      return submitPrediction(match.matchId, session.token, {
         innings: match.innings,
-        over,
-        bucket,
+        over: values.over,
+        bucket: values.bucket,
       });
+    },
+    onMutate: () => setFeedback(null),
+    onSuccess: (pred) => {
       setFeedback({
         kind: "success",
         text: `Locked in "${pred.bucket}" for Innings ${pred.innings}, Over ${pred.over} (Cycle ${pred.cycleId}).`,
       });
-    } catch (err) {
+    },
+    onError: (err) => {
       if (err instanceof ApiError) {
         setFeedback({ kind: "error", text: err.message });
       } else {
         setFeedback({ kind: "error", text: "Unable to submit prediction. Please retry." });
       }
-    } finally {
-      setSubmitting(false);
-    }
-  };
+    },
+  });
+
+  const validationError =
+    form.formState.errors.over?.message ?? form.formState.errors.bucket?.message ?? null;
 
   return (
     <Card aria-label="Over predictions">
@@ -75,7 +92,11 @@ export function PredictionPanel({ match, session }: PredictionPanelProps) {
           </Link>
         </div>
       ) : (
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
+        <form
+          onSubmit={form.handleSubmit((values) => mutation.mutate(values))}
+          noValidate
+          className="mt-4 space-y-3"
+        >
           <div>
             <label htmlFor="prediction-over" className="block text-xs font-medium text-emerald-200">
               Over number (Innings {match.innings}, Cycle {match.currentCycleId})
@@ -84,24 +105,27 @@ export function PredictionPanel({ match, session }: PredictionPanelProps) {
               id="prediction-over"
               type="number"
               min={1}
-              value={over}
-              onChange={(e) => setOver(Math.max(1, Number(e.target.value) || 1))}
+              aria-invalid={Boolean(form.formState.errors.over)}
+              {...form.register("over", { valueAsNumber: true })}
               className="mt-1 w-full rounded-xl border border-white/15 bg-pitch-800 px-3 py-2 text-sm text-white tabular-nums"
-              required
             />
           </div>
 
-          <OverBucketPicker value={bucket} onChange={setBucket} />
+          <OverBucketPicker
+            value={watchedBucket}
+            onChange={(nextBucket) => form.setValue("bucket", nextBucket, { shouldValidate: true })}
+          />
 
           <Button
             type="submit"
-            disabled={submitting}
+            disabled={mutation.isPending}
             className="w-full py-2.5 text-sm font-bold"
           >
-            {submitting ? "Submitting…" : `Lock Prediction (Over ${over})`}
+            {mutation.isPending ? "Submitting…" : `Lock Prediction (Over ${watchedOver || 1})`}
           </Button>
 
-          {feedback && <Toast kind={feedback.kind} text={feedback.text} />}
+          {validationError && <Toast kind="error" text={validationError} />}
+          {!validationError && feedback && <Toast kind={feedback.kind} text={feedback.text} />}
         </form>
       )}
     </Card>

@@ -1,24 +1,24 @@
 "use client";
 
+import { useMutation } from "@tanstack/react-query";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { useAuthContext } from "../../context/AuthContext";
 import { sendChatMessage } from "../../lib/api/chat.api";
 import { ApiError } from "../../lib/api/client";
-import type { AuthSession, ChatMessageRecord } from "../../types";
+import type { ChatMessageRecord } from "../../types";
 import { Card } from "../ui/Card";
 import { ChatInput } from "./ChatInput";
 import { ChatMessageItem } from "./ChatMessageItem";
 
 interface ChatPanelProps {
   matchId: string;
-  session: AuthSession | null;
   messages: ChatMessageRecord[];
   onSent: (message: ChatMessageRecord) => void;
 }
 
-export function ChatPanel({ matchId, session, messages, onSent }: ChatPanelProps) {
-  const [text, setText] = useState("");
-  const [sending, setSending] = useState(false);
+export function ChatPanel({ matchId, messages, onSent }: ChatPanelProps) {
+  const { session } = useAuthContext();
   const [error, setError] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -26,18 +26,18 @@ export function ChatPanel({ matchId, session, messages, onSent }: ChatPanelProps
     listEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length]);
 
-  const handleSend = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const trimmed = text.trim();
-    if (!session || !trimmed) return;
-
-    setSending(true);
-    setError(null);
-    try {
-      const saved = await sendChatMessage(matchId, session.token, trimmed);
+  const mutation = useMutation({
+    mutationFn: async (trimmed: string) => {
+      if (!session) {
+        throw new Error("Sign in required");
+      }
+      return sendChatMessage(matchId, session.token, trimmed);
+    },
+    onMutate: () => setError(null),
+    onSuccess: (saved) => {
       onSent(saved);
-      setText("");
-    } catch (err) {
+    },
+    onError: (err) => {
       if (err instanceof ApiError) {
         if (err.status === 429 && err.retryAfterSeconds) {
           setError(`Rate limited — try again in ${err.retryAfterSeconds}s.`);
@@ -47,8 +47,16 @@ export function ChatPanel({ matchId, session, messages, onSent }: ChatPanelProps
       } else {
         setError("Failed to send message.");
       }
-    } finally {
-      setSending(false);
+    },
+  });
+
+  const handleSend = async (text: string): Promise<boolean> => {
+    if (!session) return false;
+    try {
+      await mutation.mutateAsync(text);
+      return true;
+    } catch {
+      return false;
     }
   };
 
@@ -82,13 +90,7 @@ export function ChatPanel({ matchId, session, messages, onSent }: ChatPanelProps
           Sign in to join chat
         </Link>
       ) : (
-        <ChatInput
-          value={text}
-          sending={sending}
-          error={error}
-          onChange={setText}
-          onSubmit={(e) => void handleSend(e)}
-        />
+        <ChatInput sending={mutation.isPending} error={error} onSubmitText={handleSend} />
       )}
     </Card>
   );

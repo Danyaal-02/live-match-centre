@@ -1,16 +1,18 @@
 "use client";
 
+import { useAuthContext } from "../../context/AuthContext";
 import {
   formatBallBadgeTone,
   formatBallOutcomeLabel,
   formatRunRate,
 } from "../../lib/format";
-import type { AuthSession, BallRecord, ConnectionState, MatchRecord } from "../../types";
+import type { BallRecord, ConnectionState, MatchRecord } from "../../types";
 import { ConnectionBadge } from "../layout/ConnectionBadge";
 import { OfflineBanner } from "../layout/OfflineBanner";
 import { AdminControls } from "./AdminControls";
 import { CycleBanner } from "./CycleBanner";
 import { InningsSummaryCard } from "./InningsSummaryCard";
+import { WicketAlertsToggle } from "./WicketAlertsToggle";
 
 interface ScoreboardProps {
   match: MatchRecord;
@@ -18,7 +20,6 @@ interface ScoreboardProps {
   connectionState: ConnectionState;
   isShowingOfflineCache: boolean;
   offlineSavedAt: string | null;
-  session: AuthSession | null;
   onRetry: () => void;
 }
 
@@ -28,9 +29,9 @@ export function Scoreboard({
   connectionState,
   isShowingOfflineCache,
   offlineSavedAt,
-  session,
   onRetry,
 }: ScoreboardProps) {
+  const { session } = useAuthContext();
   const recentSix = balls.slice(-6);
   const latestSummary = match.inningsSummaries[match.inningsSummaries.length - 1] ?? null;
 
@@ -47,7 +48,10 @@ export function Scoreboard({
           </h1>
         </div>
 
-        <ConnectionBadge connectionState={connectionState} onRetry={onRetry} />
+        <div className="flex flex-wrap items-center gap-2">
+          <WicketAlertsToggle matchId={match.matchId} />
+          <ConnectionBadge connectionState={connectionState} onRetry={onRetry} />
+        </div>
       </div>
 
       {isShowingOfflineCache && <OfflineBanner savedAt={offlineSavedAt} />}
@@ -94,9 +98,7 @@ export function Scoreboard({
 
       {latestSummary && <InningsSummaryCard summary={latestSummary} />}
 
-      {session?.user.role === "admin" && (
-        <AdminControls matchId={match.matchId} session={session} />
-      )}
+      {session?.user.role === "admin" && <AdminControls matchId={match.matchId} />}
     </section>
   );
 }

@@ -36,5 +36,10 @@ export function createHealthController(deps: HealthControllerDeps = {}) {
     metrics(_req: Request, res: Response): void {
       res.status(200).json(metrics.snapshot());
     },
+    async prometheusMetrics(_req: Request, res: Response): Promise<void> {
+      const body = await metrics.renderPrometheus();
+      res.setHeader("Content-Type", metrics.prometheusContentType);
+      res.status(200).send(body);
+    },
   };
 }

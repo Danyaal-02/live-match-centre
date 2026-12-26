@@ -1,20 +1,28 @@
 "use client";
 
+import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
+import { useAuthContext } from "../../context/AuthContext";
 import { ApiError } from "../../lib/api/client";
 import { simulateMatchAction } from "../../lib/api/matches.api";
-import type { AuthSession } from "../../types";
 import { Button } from "../ui/Button";
 
-export function AdminControls({ matchId, session }: { matchId: string; session: AuthSession }) {
-  const [busy, setBusy] = useState(false);
+type SimAction = "next" | "start" | "stop";
+
+export function AdminControls({ matchId }: { matchId: string }) {
+  const { session } = useAuthContext();
   const [message, setMessage] = useState<string | null>(null);
 
-  const handleSimulate = async (action: "next" | "start" | "stop") => {
-    setBusy(true);
-    setMessage(null);
-    try {
+  const mutation = useMutation({
+    mutationFn: async (action: SimAction) => {
+      if (!session) {
+        throw new Error("Admin session required");
+      }
       await simulateMatchAction(matchId, session.token, action);
+      return action;
+    },
+    onMutate: () => setMessage(null),
+    onSuccess: (action) => {
       setMessage(
         action === "next"
           ? "Advanced 1 ball."
@@ -22,12 +30,15 @@ export function AdminControls({ matchId, session }: { matchId: string; session: 
             ? "Simulator resumed cluster-wide."
             : "Simulator paused cluster-wide.",
       );
-    } catch (err) {
+    },
+    onError: (err) => {
       setMessage(err instanceof ApiError ? err.message : "Action failed");
-    } finally {
-      setBusy(false);
-    }
-  };
+    },
+  });
+
+  if (!session) {
+    return null;
+  }
 
   return (
     <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
@@ -35,24 +46,24 @@ export function AdminControls({ matchId, session }: { matchId: string; session: 
         Admin
       </span>
       <Button
-        disabled={busy}
-        onClick={() => void handleSimulate("next")}
+        disabled={mutation.isPending}
+        onClick={() => mutation.mutate("next")}
         className="rounded-lg px-3 py-1.5"
       >
         Next Ball
       </Button>
       <Button
         variant="secondary"
-        disabled={busy}
-        onClick={() => void handleSimulate("start")}
+        disabled={mutation.isPending}
+        onClick={() => mutation.mutate("start")}
         className="rounded-lg border-emerald-400/30 bg-emerald-500/10 px-3 py-1.5 text-emerald-200 hover:bg-emerald-500/20"
       >
         Resume Auto
       </Button>
       <Button
         variant="danger"
-        disabled={busy}
-        onClick={() => void handleSimulate("stop")}
+        disabled={mutation.isPending}
+        onClick={() => mutation.mutate("stop")}
         className="rounded-lg px-3 py-1.5"
       >
         Pause Auto

@@ -91,7 +91,7 @@ export function buildFallbackMatchAnswer(question: string, context: MatchStatsCo
   }
 
   if (
-    /\b(top batter|top batsman|highest scorer|most runs|leading scorer|best batter|batters|batting)\b/.test(
+    /\b(top scorer|top batter|top batsman|highest scorer|most runs|leading scorer|best batter|batters|batting)\b/.test(
       q,
     )
   ) {

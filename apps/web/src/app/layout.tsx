@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { ServiceWorkerRegistrar } from "@/components/layout/ServiceWorkerRegistrar";
+import { QueryProvider } from "@/components/providers/QueryProvider";
+import { AuthProvider } from "@/context/AuthContext";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -23,8 +25,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body className="antialiased">
-        <ServiceWorkerRegistrar />
-        {children}
+        <QueryProvider>
+          <AuthProvider>
+            <ServiceWorkerRegistrar />
+            {children}
+          </AuthProvider>
+        </QueryProvider>
       </body>
     </html>
   );

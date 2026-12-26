@@ -1,8 +1,10 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getWsBaseUrl } from "../lib/env";
 import { computeBackoffDelay } from "../lib/format";
+import { queryKeys } from "../lib/queryKeys";
 import { readOfflineSnapshot, writeOfflineSnapshot } from "../lib/storage";
 import {
   createInitialMatchSocketState,
@@ -35,6 +37,7 @@ export interface UseMatchSocketResult {
 }
 
 export function useMatchSocket(matchId: string): UseMatchSocketResult {
+  const queryClient = useQueryClient();
   const [data, setData] = useState<MatchSocketDataState>(createInitialMatchSocketState);
   const [connectionState, setConnectionState] = useState<ConnectionState>("connecting");
   const [isShowingOfflineCache, setIsShowingOfflineCache] = useState(false);
@@ -69,12 +72,28 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     }
   }, []);
 
+  const closeCurrentSocket = useCallback((reason: string) => {
+    const existing = wsRef.current;
+    if (!existing) {
+      return;
+    }
+    wsRef.current = null;
+    existing.onopen = null;
+    existing.onmessage = null;
+    existing.onerror = null;
+    existing.onclose = null;
+    if (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING) {
+      existing.close(1000, reason);
+    }
+  }, []);
+
   const connect = useCallback(() => {
     if (unmountedRef.current || typeof window === "undefined") {
       return;
     }
 
     clearReconnectTimer();
+    closeCurrentSocket("Replacing socket");
 
     if (!navigator.onLine) {
       setConnectionState("offline");
@@ -140,6 +159,16 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
       if (persistSnapshot && next.match) {
         writeOfflineSnapshot(matchId, next.match, next.balls);
       }
+
+      if (msg.type === "leaderboard") {
+        queryClient.setQueryData(queryKeys.leaderboard(matchId, "all"), msg.leaderboard);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.leaderboard(matchId, "current") });
+      } else if (msg.type === "cycle_reset") {
+        queryClient.setQueryData(queryKeys.balls(matchId, 0), next.balls);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.leaderboard(matchId, "current") });
+      } else if (msg.type === "ball" || msg.type === "commentary") {
+        queryClient.setQueryData(queryKeys.balls(matchId, 0), next.balls);
+      }
     };
 
     socket.onerror = () => {
@@ -149,7 +178,9 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     };
 
     socket.onclose = (event) => {
-      wsRef.current = null;
+      if (wsRef.current === socket) {
+        wsRef.current = null;
+      }
       if (unmountedRef.current) {
         return;
       }
@@ -166,11 +197,10 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
       setConnectionState("reconnecting");
       reconnectTimerRef.current = window.setTimeout(connect, computeBackoffDelay(attemptRef.current++));
     };
-  }, [clearReconnectTimer, matchId]);
+  }, [clearReconnectTimer, closeCurrentSocket, matchId, queryClient]);
 
   const retryNow = useCallback(() => {
     attemptRef.current = 0;
-    wsRef.current?.close();
     connect();
   }, [connect]);
 
@@ -203,6 +233,7 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
     };
     const onOffline = () => {
       clearReconnectTimer();
+      closeCurrentSocket("Client offline");
       setConnectionState("offline");
       if (dataRef.current.match) {
         setIsShowingOfflineCache(true);
@@ -217,10 +248,9 @@ export function useMatchSocket(matchId: string): UseMatchSocketResult {
       clearReconnectTimer();
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
-      wsRef.current?.close(1000, "Component unmounted");
-      wsRef.current = null;
+      closeCurrentSocket("Component unmounted");
     };
-  }, [clearReconnectTimer, connect, matchId]);
+  }, [clearReconnectTimer, closeCurrentSocket, connect, matchId]);
 
   return {
     ...data,

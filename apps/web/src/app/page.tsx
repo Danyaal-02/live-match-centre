@@ -1,41 +1,26 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { useEffect, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import { useAuth } from "@/hooks/useAuth";
 import { fetchMatches } from "@/lib/api/matches.api";
-import type { MatchRecord } from "@/types";
+import { queryKeys } from "@/lib/queryKeys";
 
 export default function HomePage() {
   const { session, signOut } = useAuth();
-  const [matches, setMatches] = useState<MatchRecord[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const {
+    data: matches = [],
+    isLoading: loading,
+    isError,
+  } = useQuery({
+    queryKey: queryKeys.matches(),
+    queryFn: fetchMatches,
+  });
 
-  useEffect(() => {
-    let cancelled = false;
-    fetchMatches()
-      .then((rows) => {
-        if (!cancelled) {
-          setMatches(rows);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setError("Could not reach the match server. You can still open the cached demo match.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const error = isError
+    ? "Could not reach the match server. You can still open the cached demo match."
+    : null;
 
   return (
     <div className="mx-auto max-w-4xl px-4 pb-16 pt-6 sm:px-6">
