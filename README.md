@@ -1,147 +1,213 @@
 # Krikbuzz Live
 
-A mobile-first, real-time cricket match centre engineered for sub-second ball updates, zero-loss WebSocket reconnect replay, live over predictions, moderated fan chat, and grounded AI commentary/Q&A.
+A mobile-first, real-time cricket match centre delivering sub-second ball updates, zero-loss WebSocket reconnect replay, live over predictions, moderated fan chat, grounded AI commentary/Q&A, offline PWA scorecards, and Web Push wicket alerts.
 
-> **Status:** All Milestones 1–6 (`apps/api` + `apps/web`) are complete and verified. See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full specification, schemas, edge cases, and build milestones.
-
----
-
-## Tech Stack
-
-- **Frontend (`apps/web`):** Next.js (App Router, standalone output), TypeScript (`strict: true`), Tailwind CSS, TanStack Query v5, SSR-safe `AuthContext`, React Hook Form + Zod, PWA offline cache & Web Speech API voice input
-- **Backend (`apps/api`):** Node.js, Express, TypeScript (`strict: true`), native WebSockets (`ws`)
-- **Database:** MongoDB with Mongoose
-- **Pub/Sub, Locking & Rate Limiting:** Redis (`ioredis`)
-- **AI Layer:** Provider-agnostic wrapper (`gemini` → `groq` → deterministic fallback)
-- **Observability, Docs & Security:** `pino` + `pino-http` structured logging, `prom-client` Prometheus metrics, `@asteasolutions/zod-to-openapi` + `swagger-ui-express`, Zod fail-fast env/request validation, `helmet`, strict CORS, `express-rate-limit`
+See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full specification, data models, and wire formats.
 
 ---
 
-## Repository Structure
+## Live Links
+
+| Service | URL |
+|---|---|
+| **Frontend (Vercel)** | https://live-match-centre.vercel.app |
+| **Live Match Centre** | https://live-match-centre.vercel.app/matches/demo |
+| **Load-Balanced API (Cloudflare Worker)** | https://live-match-centre.mddanyaal02.workers.dev |
+| **Load-Balanced WebSocket** | `wss://live-match-centre.mddanyaal02.workers.dev/ws` |
+| **Health Probe (via LB)** | https://live-match-centre.mddanyaal02.workers.dev/api/health |
+| **Readiness Probe (via LB)** | https://live-match-centre.mddanyaal02.workers.dev/api/ready |
+| **Backend Instance `api-1` (Render)** | https://live-match-centre.onrender.com |
+| **Backend Instance `api-2` (Render)** | https://live-match-centre-api-2.onrender.com |
+
+> **Note:** Render's free tier spins down after ~15 minutes of inactivity — expect a ~30–60s cold start on the first request after idle.
+
+---
+
+## Demo Admin Login
+
+Use the seeded admin account on `/login` to test admin controls:
+
+| Field | Value |
+|---|---|
+| **Email** | `admin@krikbuzz.local` |
+| **Password** | `An00n9GPR3U_-f7X` |
+
+**What admin access unlocks:**
+- Shows the amber **`ADMIN`** badge in the header and unlocks the **Admin** controls bar inside the live scoreboard (`POST /api/matches/:id/simulate`, which returns `401` when unauthenticated and `403` for `fan` accounts):
+  - **Pause Auto** — pauses automatic simulator ticks cluster-wide via Redis (`simulator:demo:paused`).
+  - **Next Ball** — advances the live match by one delivery immediately.
+  - **Resume Auto** — clears the pause flag and resumes the 3-second ball simulator loop.
+
+Fans can sign up for a regular `fan` account at `/login` to submit over predictions, chat, and compete on the leaderboard.
+
+---
+
+## Key Features
+
+- **Live Scoreboard & Ball-by-Ball Feed:** Always-live `demo` match (~3s delivery ticks, infinite `cycleId` looping), atomic monotonic `seq` numbers, legal-ball overs/run-rate math, and recent-ball strip.
+- **Zero-Loss WS Reconnect Replay:** Clients reconnect with `since=<lastSeq>` using exponential backoff + jitter; the server buffers live events during DB replay and flushes without duplicates or gaps.
+- **Multi-Instance Redis Pub/Sub Hub:** Scales WebSocket fan-out across 2+ API instances with a single-leader Redis simulator lock (`lock:simulator:demo`) and 30s ping/pong heartbeat.
+- **Predictions & Cycle Leaderboard:** Predict next over's runs bucket (`0-5`, `6-10`, `11+`); `409` guards on locked/duplicate overs, automatic end-of-over scoring (`10` exact / `3` adjacent / `0` miss), live WS leaderboard updates, and `All Cycles` / `Current Cycle` toggles.
+- **Moderated Fan Chat:** Cross-instance chat with synchronous regex + LLM moderation (`422`, never saved or broadcast) and distributed Redis sliding-window rate limiting (`5` messages / `10s` → `429`).
+- **Grounded AI Commentary, Ask the Match & Voice Input:** Non-blocking queued per-ball commentary, MongoDB-aggregated Q&A with strict grounding & exact refusal string, and browser-native Web Speech API `Mic` button with graceful fallback.
+- **AI Innings Summary (G2):** Generates 3 concise highlights on innings completion and persists/broadcasts them to the scoreboard.
+- **Offline PWA Scorecard:** Service worker (`public/sw.js`, bypassing `/_next/` HMR chunks) caches the latest scorecard snapshot and shows an offline banner when disconnected.
+- **Wicket Alerts (Web Push):** Optional VAPID-backed browser push notifications dispatched asynchronously on wickets with automatic `404`/`410` stale subscription cleanup.
+
+---
+
+## Project Overview & Architecture
 
 ```text
-krikbuzz-live/
+live-match-centre/
 ├── apps/
-│   ├── api/                 # Express API, Mongoose models, auth/RBAC, WS hub, AI layer, metrics & OpenAPI
-│   └── web/                 # Next.js mobile-first PWA client (standalone output)
-├── docker-compose.yml       # MongoDB, Redis, api-1 (:4001), api-2 (:4002)
-├── ARCHITECTURE.md          # Single source of truth (schemas, contracts, milestones)
-├── .env.example             # Environment variable template
+│   ├── api/                 # @krikbuzz/api — Express, ws hub, Mongoose, Redis, AI, Web Push, metrics & OpenAPI
+│   └── web/                 # @krikbuzz/web — Next.js 15 App Router, TanStack Query, RHF+Zod, PWA
+├── docker-compose.yml       # Local multi-instance stack (mongodb, redis, api-1, api-2, web)
+├── .env.example             # Placeholder environment template
+├── ARCHITECTURE.md          # Detailed spec & module layout
 └── package.json             # npm workspaces root
 ```
 
+### Production Scaling & Load Balancing (G1)
+
+```text
+Vercel (apps/web)
+        │  HTTPS / WSS
+        ▼
+Cloudflare Worker Load Balancer (live-match-centre.mddanyaal02.workers.dev)
+   ├──► Render api-1 (INSTANCE_ID=api-1) ──┐
+   └──► Render api-2 (INSTANCE_ID=api-2) ──┴──► MongoDB Atlas + Upstash Redis (match:*:events pub/sub & leader lock)
+```
+
+- **Load Balancing & Failover:** All HTTP and WebSocket traffic hits the Cloudflare Worker (`live-match-centre.mddanyaal02.workers.dev`), which distributes requests across `api-1` and `api-2` with automatic failover on HTTP gateway errors (`502` / `503` / `504`).
+- **Upstream Verification Header:** Responses include `X-Krikbuzz-Upstream` (`api-1` or `api-2`) so reviewers can verify load balancing directly in DevTools → Network.
+- **Shared State & Cross-Instance Fan-Out:** Both Render instances connect to the same **MongoDB Atlas** database and **Upstash Redis** instance. Redis pub/sub (`match:*:events`) fans out ball, commentary, chat, leaderboard, and innings summary events to WebSocket clients connected on either instance, while the distributed leader lock ensures only one instance drives the `demo` ball simulator.
+- **Cold Starts:** Render's free tier spins down after ~15 minutes of inactivity, so the first request after an idle period may take ~30–60s.
+
+### Tech Stack
+- **Frontend (`@krikbuzz/web`):** Next.js 15 (App Router, standalone output), TypeScript (`strict`), Tailwind CSS, TanStack Query v5, SSR-safe `AuthContext`, React Hook Form + Zod, PWA Service Worker & Web Speech API.
+- **Backend (`@krikbuzz/api`):** Node.js (`>=20`), Express, TypeScript (`strict`), native WebSockets (`ws`), `pino` + `pino-http`, `prom-client` (`/api/metrics/prometheus`), `@asteasolutions/zod-to-openapi` + `swagger-ui-express` (`/api/docs`, disabled in production), `helmet`, strict CORS, `express-rate-limit`.
+- **Database & Messaging:** MongoDB Atlas (`mongoose`), Upstash Redis (`ioredis`) for pub/sub fan-out, simulator locking, and distributed rate limiting.
+- **AI & Push:** Provider-agnostic AI wrapper (`gemini` → `groq` → deterministic fallback) with hard timeouts, circuit breaker, and bounded queue; `web-push` with optional VAPID keys.
+
 ---
 
-## Getting Started
+## Step-by-Step Local Setup
 
-### 1. Environment Variables
-Copy `.env.example` to `.env` and fill in your local values:
+### 1. Prerequisites
+- **Node.js** `>= 20` and **npm**
+- **MongoDB** (local MongoDB 7 or MongoDB Atlas URI)
+- **Redis** (local Redis 7 or Upstash Redis URL)
+
+### 2. Clone & Install
+```bash
+git clone https://github.com/Danyaal-02/live-match-centre.git
+cd live-match-centre
+npm ci
+```
+
+### 3. Environment Variables Checklist
+Copy `.env.example` to `.env` and fill in your own values (placeholders only — never commit `.env` or real keys/URIs):
 
 ```bash
 cp .env.example .env
 ```
 
-> Replace default local-dev secrets (`JWT_SECRET`, `ADMIN_PASSWORD`, etc.) before deploying to any non-local environment.
+- **Core API (required):**
+  - `PORT` (default `4001`), `INSTANCE_ID` (default `api-1`), `NODE_ENV` (`development`)
+  - `MONGODB_URI` — e.g. `mongodb://127.0.0.1:27017/krikbuzz_live`
+  - `REDIS_URL` — e.g. `redis://127.0.0.1:6379`
+  - `CORS_ORIGINS` — comma-separated allowlist, e.g. `http://localhost:3000,http://127.0.0.1:3000`
+  - `JWT_SECRET` — random string, at least 32 characters
+  - `ADMIN_NAME`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` — seeded admin account
+- **Optional AI providers** (defaults to `AI_PROVIDER=fallback`, no API keys required):
+  - `AI_PROVIDER` (`fallback` | `gemini` | `groq`), `GEMINI_API_KEY`, `GROQ_API_KEY`, `GEMINI_MODEL`, `GROQ_MODEL`
+- **Optional Web Push wicket alerts** (hidden/disabled cleanly when unset):
+  - `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` (`mailto:admin@krikbuzz.local`)
+  - Generate keys with `npx web-push generate-vapid-keys`
+- **Web App (`@krikbuzz/web`):**
+  - `NEXT_PUBLIC_API_URL=http://localhost:4001`
+  - `NEXT_PUBLIC_WS_URL=ws://localhost:4001/ws`
 
-### 2. Run with Docker Compose (Recommended)
-Starts MongoDB, Redis, `api-1` (`:4001`), and `api-2` (`:4002`) with healthchecks:
+> See [`.env.example`](./.env.example) and [`apps/api/src/config/env.ts`](./apps/api/src/config/env.ts) for optional tuning variables (`LOG_LEVEL`, `JWT_*`, `BCRYPT_ROUNDS`, `GLOBAL_RATE_LIMIT_*`, `SIMULATOR_*`, `WS_*`, `CHAT_RATE_LIMIT_*`, `AI_*`).
 
+### 4. Start the API
 ```bash
-docker compose up --build
+# Terminal 1 — API instance 1 (:4001)
+npm run dev --workspace=@krikbuzz/api
+
+# Terminal 2 (optional) — API instance 2 (:4002) for multi-instance fan-out
+PORT=4002 INSTANCE_ID=api-2 npm run dev --workspace=@krikbuzz/api
+```
+*(PowerShell: `$env:PORT="4002"; $env:INSTANCE_ID="api-2"; npm.cmd run dev --workspace=@krikbuzz/api`.)*
+
+### 5. Start the Web App
+```bash
+# Terminal 3 — Next.js dev server (:3000)
+npm run dev --workspace=@krikbuzz/web
 ```
 
-- **API Instance 1:** `http://localhost:4001` (Swagger UI: `http://localhost:4001/api/docs`)
-- **API Instance 2:** `http://localhost:4002`
-- **Web Client:** `http://localhost:3000`
+### 6. Verify Local URLs
+- **Live Match Centre:** `http://localhost:3000/matches/demo`
+- **Health Probe:** `http://localhost:4001/api/health`
+- **Readiness Probe:** `http://localhost:4001/api/ready`
+- **API Docs (Swagger UI, non-prod only):** `http://localhost:4001/api/docs`
+- **Metrics (JSON / Prometheus):** `http://localhost:4001/api/metrics` and `http://localhost:4001/api/metrics/prometheus`
 
-### 3. Run Locally (Without Docker)
-Ensure MongoDB and Redis are running (locally or via cloud URIs in `.env`), then:
-
-```bash
-npm install
-npm run build
-npm run start --workspace=apps/api
-```
+*(Alternatively, run `docker compose up --build` to launch MongoDB, Redis, `api-1`, `api-2`, and `web` together.)*
 
 ---
 
-### Enabling Live AI Providers (Optional)
-By default, `AI_PROVIDER=fallback` uses deterministic templates and grounded MongoDB stats with zero external API keys. To enable live LLM calls (`gemini` → `groq` → deterministic fallback):
+## API & WebSocket Summary
 
-```env
-# Primary Gemini (optional Groq backup)
-AI_PROVIDER=gemini
-GEMINI_API_KEY=your-gemini-api-key
-GROQ_API_KEY=your-optional-groq-api-key
+For full request/response shapes, error codes, and WS replay semantics, see **[API & WebSocket Contract](./ARCHITECTURE.md#5-required-api--websocket-contract)**.
 
-# Or Groq only
-# AI_PROVIDER=groq
-# GROQ_API_KEY=your-groq-api-key
-```
-
-### Enabling Wicket Push Notifications (Optional)
-Generate a VAPID key pair and add it to `.env`. When unset, push alerts stay gracefully disabled and the **Wicket Alerts** toggle stays hidden:
-
-```bash
-npx web-push generate-vapid-keys
-```
-
-```env
-VAPID_PUBLIC_KEY=your-vapid-public-key
-VAPID_PRIVATE_KEY=your-vapid-private-key
-VAPID_SUBJECT=mailto:admin@krikbuzz.local
-```
-
-When a wicket falls, `BallEngine` dispatches a non-blocking Web Push alert to match subscribers and automatically deletes stale `404`/`410` subscriptions. Clicking the notification focuses or opens `/matches/:id`.
-
----
-
-## API, Observability & Docs Endpoints
-
-| Method | Path | Auth | Description |
+| Method | Path | Auth | Summary |
 |---|---|---|---|
-| `GET` | `/api/health` | Public | Liveness probe → `{ "status": "ok" }` |
-| `GET` | `/api/ready` | Public | Readiness probe (pings MongoDB, Redis & pub/sub state; `503` if down) |
-| `GET` | `/api/metrics` | Public | JSON instance metrics (WS connections, latency, moderation, AI fallbacks) |
-| `GET` | `/api/metrics/prometheus` | Public | Prometheus text format (`krikbuzz_*` default + custom metrics) |
-| `GET` | `/api/docs` | Non-Prod | Interactive Swagger UI generated from Zod schemas (`404` in production) |
-| `GET` | `/api/docs.json` | Non-Prod | OpenAPI 3.0.3 JSON spec (`404` in production) |
-| `POST` | `/api/auth/signup` | Public | Register a new `fan` account → `201 { token, user }` |
-| `POST` | `/api/auth/login` | Public | Authenticate user → `200 { token, user }` |
-| `GET` | `/api/matches` | Public | List seeded/active matches |
-| `GET` | `/api/matches/:id/balls?since=<seq>` | Public | Replay balls with `seq > since` (`seq ASC`) |
-| `POST` | `/api/matches/:id/predictions` | Bearer | Submit over prediction (`409` if locked/duplicate) |
-| `GET` | `/api/matches/:id/leaderboard` | Public | Aggregated leaderboard across all cycles (or `?cycle=current`) |
-| `POST` | `/api/matches/:id/chat` | Bearer | Moderated fan chat (`429` over 5/10s, `422` if blocked) |
-| `POST` | `/api/matches/:id/ask` | Public/Bearer | Grounded match Q&A backed by MongoDB aggregations |
-| `POST` | `/api/matches/:id/simulate` | Admin | Trigger next ball or cluster-wide `start`/`stop` |
-| `GET` | `/api/notifications/vapid-public-key` | Public | VAPID enabled status and public key for Web Push |
-| `POST` | `/api/notifications/subscribe` | Public/Bearer | Subscribe browser push endpoint for wicket alerts |
-| `DELETE` | `/api/notifications/unsubscribe` | Public | Unsubscribe browser push endpoint |
+| `GET` | `/api/health`, `/api/ready` | Public | Liveness (`ok`) & readiness (MongoDB, Redis, pub/sub) |
+| `GET` | `/api/metrics`, `/api/metrics/prometheus` | Public | JSON snapshot & Prometheus text format (`krikbuzz_*`) |
+| `GET` | `/api/docs`, `/api/docs.json` | Non-Prod | Swagger UI & OpenAPI 3.0.3 spec (`404` in production) |
+| `POST` | `/api/auth/signup`, `/api/auth/login` | Public | Register (`fan`) & authenticate (`JWT`) |
+| `GET` | `/api/matches`, `/api/matches/:id/balls?since=<seq>` | Public | List matches & replay ordered balls (`seq > since`) |
+| `POST` | `/api/matches/:id/predictions` | Bearer | Over prediction (`0-5`/`6-10`/`11+`; `409` locked/dup) |
+| `GET` | `/api/matches/:id/leaderboard` | Public | All-cycles leaderboard (`?cycle=current` optional) |
+| `POST` | `/api/matches/:id/chat` | Bearer | Moderated chat (`422` abuse, `429` over `5/10s`) |
+| `POST` | `/api/matches/:id/ask` | Public/Bearer | Grounded match Q&A from MongoDB stats |
+| `POST` | `/api/matches/:id/simulate` | Admin | `{ action: "next" \| "start" \| "stop" }` |
+| `GET/POST/DELETE` | `/api/notifications/*` | Public/Bearer | `vapid-public-key`, `subscribe`, `unsubscribe` |
 | `WS` | `/ws?matchId=<id>&since=<seq>` | Public | Flat live stream with replay buffering & 30s heartbeat |
+
+---
+
+## Deployment Notes
+
+- **Backend on Render (`api-1` & `api-2`, `@krikbuzz/api`):**
+  - Deploy two identical services (`api-1` at `https://live-match-centre.onrender.com`, `api-2` at `https://live-match-centre-api-2.onrender.com`).
+  - **Build Command:** `npm ci --include=dev && npm run build --workspace=@krikbuzz/api`
+  - **Start Command:** `npm run start --workspace=@krikbuzz/api` (runs `node dist/index.js`)
+  - Both services share identical env vars **except** `INSTANCE_ID` (`INSTANCE_ID=api-1` and `INSTANCE_ID=api-2`): `NODE_ENV=production`, `MONGODB_URI` (MongoDB Atlas), `REDIS_URL` (Upstash Redis `rediss://...`), `JWT_SECRET` (32+ chars), `ADMIN_*`, `CORS_ORIGINS=https://live-match-centre.vercel.app,https://live-match-centre.mddanyaal02.workers.dev`, and optional `AI_*` / `VAPID_*` env vars.
+  - Set health check path to `/api/health` (use `/api/ready` for full MongoDB/Redis/pub-sub checks). `/api/docs` and `/api/docs.json` return `404` automatically in production.
+- **Load Balancer (Cloudflare Worker):**
+  - Routes HTTP and WebSocket traffic across `api-1` and `api-2`, fails over on `502`/`503`/`504`, and attaches `X-Krikbuzz-Upstream: api-1 | api-2` to responses (reference script: [`infra/cloudflare-worker/worker.js`](./infra/cloudflare-worker/worker.js)).
+- **Frontend on Vercel (`apps/web`):**
+  - Set **Root Directory** to `apps/web`.
+  - Point env vars at the Cloudflare Worker load balancer (baked at **build time** — redeploy after changing):
+    - `NEXT_PUBLIC_API_URL=https://live-match-centre.mddanyaal02.workers.dev`
+    - `NEXT_PUBLIC_WS_URL=wss://live-match-centre.mddanyaal02.workers.dev/ws`
+  - Ensure `CORS_ORIGINS` on both Render services explicitly includes both the Vercel and Cloudflare Worker origins (wildcards `*` are rejected at boot).
 
 ---
 
 ## Scripts
 
-Run from the repository root:
-
 ```bash
-npm run typecheck                           # Strict TypeScript check across workspaces
-npm run build                               # Compile API + standalone Next.js web client
-npm run lint                                # ESLint (0 warnings)
-npm run format:check                        # Prettier check
-npm test                                    # Run unit & contract tests across workspaces
-npm run test:ws-load --workspace=@krikbuzz/api  # 50-client cross-instance WS latency test (api-1 :4001, api-2 :4002)
+npm run typecheck                               # Strict TypeScript check across workspaces
+npm run lint                                    # ESLint (0 warnings)
+npm run format:check                            # Prettier check
+npm run build                                   # Build @krikbuzz/api + @krikbuzz/web
+npm run build --workspace=@krikbuzz/api         # Build API only
+npm run build --workspace=@krikbuzz/web         # Build standalone Next.js web app only
+npm test                                        # Unit & contract tests across workspaces
+npm run test:ws-load --workspace=@krikbuzz/api  # 50-client cross-instance WS load test (:4001 + :4002)
 ```
-
----
-
-## Build Milestones
-
-- [x] **Milestone 1** — Infra & Core API (Docker, MongoDB/Redis, models, auth/RBAC, health/ready/metrics)
-- [x] **Milestone 2** — Ball Engine, Simulator & Redis WS Hub (G1)
-- [x] **Milestone 3** — Predictions, Leaderboard & Moderated Chat
-- [x] **Milestone 4** — AI Commentary, "Ask the Match" & Innings Summary (G2)
-- [x] **Milestone 5** — Next.js Mobile-First Web Client + Bonus (PWA offline scorecard, Voice Q&A)
-- [x] **Milestone 6** — Contract Tests, Load Test (50+ WS clients) & Verification

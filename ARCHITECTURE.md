@@ -10,9 +10,9 @@
 - **Pub/Sub, Locking & Rate Limiting:** Redis (scales WS hub across 2+ API instances, single-leader simulator lock, and distributed sliding-window chat rate limit)
 - **AI Layer:** Provider-agnostic wrapper (`gemini` primary → `groq` optional → deterministic fallback when no API key is configured, on timeout, or when circuit breaker is open)
 - **Good-to-Have & Bonus Features Included:**
-  - **G1:** Multi-instance WebSocket hub scaled across 2 instances (`api-1`, `api-2`) via Redis Pub/Sub
+  - **G1:** Multi-instance WebSocket hub scaled across 2 instances (`api-1`, `api-2`) via Redis Pub/Sub — deployed in production as **Vercel (`apps/web`) → Cloudflare Worker LB (`live-match-centre.mddanyaal02.workers.dev`) → Render `api-1` & `api-2`** (with `X-Krikbuzz-Upstream` header and `502`/`503`/`504` failover)
   - **G2:** AI innings summary with 3 highlights on innings completion
-  - **PWA Offline Scorecard & Wicket Push Alerts:** Service worker caching latest scoreboard & ball snapshot for offline reading, plus optional Web Push (`web-push` + VAPID) notifications for wickets
+  - **PWA Offline Scorecard & Wicket Push Alerts:** Service worker caching latest scoreboard & ball snapshot for offline reading, plus optional Web Push (`web-push` + VAPID, `urgency: "high"`) notifications for wickets
   - **Voice "Ask the match":** Browser-native Web Speech API (`SpeechRecognition`) feeding `/api/matches/:id/ask`
 
 ---
@@ -112,10 +112,10 @@ krikbuzz-live/
 │   │   │   ├── app.ts                 # Express app factory (testable without listening)
 │   │   │   ├── shutdown.ts            # Graceful SIGTERM/SIGINT handler
 │   │   │   └── index.ts               # Server bootstrap only
-│   │   ├── tests/
-│   │   │   ├── unit/                  # cricketMath, scoring, replay buffer, circuitBreaker, AI fallback
-│   │   │   ├── integration/           # repos, Redis lock/rateLimit, pubsub resubscribe
-│   │   │   ├── contracts/             # Every REST endpoint + WS handshake/wire schema
+│   │   ├── tests/                     # 46 API tests / 20 suites (verified 52/52 monorepo total)
+│   │   │   ├── unit/                  # cricketMath, scoring, replay buffer, circuitBreaker, AI fallback, notifications
+│   │   │   ├── integration/           # .gitkeep placeholder (no integration tests yet)
+│   │   │   ├── contracts/             # Every REST endpoint + WS handshake/wire schema + OpenAPI/Prometheus
 │   │   │   └── load/                  # 50-client cross-instance WS latency test
 │   │   ├── Dockerfile                 # Multi-stage, non-root
 │   │   └── package.json
@@ -158,9 +158,9 @@ krikbuzz-live/
 │       │   │   ├── wsReducer.ts       # Pure WS event reducer (unit-testable)
 │       │   │   └── format.ts          # Overs, run rate, relative time formatters
 │       │   └── types/                 # Frontend API & WS event contracts
-│       ├── tests/
+│       ├── tests/                     # 6 web tests / 4 suites (verified 52/52 monorepo total)
 │       │   ├── unit/                  # config, storage, API client, PWA assets, wsReducer
-│       │   └── components/            # Scoreboard, PredictionPanel, AskMatch
+│       │   └── components/            # .gitkeep placeholder (no component tests yet)
 │       ├── Dockerfile                 # Multi-stage, non-root
 │       └── package.json
 ├── docker-compose.yml                 # mongodb, redis, api-1 (:4001), api-2 (:4002), web (:3000)
@@ -176,7 +176,7 @@ krikbuzz-live/
 ### `User`
 - `name`: `string` (required)
 - `email`: `string` (required, unique, lowercase, trimmed)
-- `passwordHash`: `string` (required, `bcrypt` cost 10–12 or `argon2`)
+- `passwordHash`: `string` (required, `bcryptjs`, `BCRYPT_ROUNDS` validated `10–12`, default `12`)
 - `role`: `"fan" | "admin"` (default: `"fan"`)
 - `createdAt`: `Date`
 - **Seeding:** On startup, upsert one admin account from `ADMIN_EMAIL` / `ADMIN_PASSWORD` env vars so tests can authenticate as admin immediately.
@@ -234,6 +234,13 @@ krikbuzz-live/
 - `createdAt`: `Date`
 - **Index:** `{ matchId: 1, createdAt: -1 }`
 
+### `PushSubscription`
+- `endpoint`: `string` (required, unique, trimmed)
+- `keys`: `{ p256dh: string, auth: string }` (required)
+- `matchId`: `string` (required, indexed)
+- `userId`: `ObjectId | null` (ref: `User`, default: `null`)
+- `createdAt`: `Date` (default: `Date.now`)
+
 ---
 
 ## 4. Redis Pub/Sub (G1), Locking & Rate Limiting (M5)
@@ -277,15 +284,17 @@ krikbuzz-live/
   2. It publishes the event envelope to Redis (`match:{matchId}:events`).
   3. All API instances (`api-1`, `api-2`) subscribe to the channel and fan out the flattened event to their locally connected WebSocket clients subscribed to `matchId`.
 
-### Single-Leader Simulator Lock
-- Key: `lock:simulator:demo`
-- Acquisition: `SET lock:simulator:demo <instanceId> NX PX 5000` (renewed on each tick only if the stored value matches `<instanceId>`).
+### Single-Leader Simulator Lock & Cluster Pause
+- Lock key: `lock:simulator:demo`
+- Acquisition: `SET lock:simulator:demo <instanceId> NX PX 5000` (renewed/released via Lua scripts only if the stored value matches `<instanceId>`).
+- Cluster pause key: `simulator:demo:paused` (set by admin `{ action: "stop" }` and cleared by `{ action: "start" }` so pausing on one instance prevents the standby instance from taking over).
+- In production, the Cloudflare Worker load balancer attaches `X-Krikbuzz-Upstream` (`api-1` or `api-2`) to responses so reviewers can verify which Render instance handled each request in DevTools → Network.
 - Ensures only one API instance advances the `demo` match when running `api-1` and `api-2` concurrently.
 
 ### Distributed Chat Rate Limit
 - Key: `rl:chat:{matchId}:{userId}` (Redis Sorted Set `ZADD` with timestamp scores, `ZREMRANGEBYSCORE` outside 10s window).
-- Limit: **5 messages per 10 seconds** per user per match across all API instances.
-- On limit exceeded: return HTTP `429 Too Many Requests`.
+- Limit: **5 messages per 10 seconds** per user per match across all API instances (Lua script executes before moderation, so `422`-blocked attempts also count toward the window).
+- On limit exceeded: return HTTP `429 Too Many Requests` with a `Retry-After` response header.
 
 ---
 
@@ -303,11 +312,11 @@ krikbuzz-live/
 | `POST /api/auth/login` | Public | Body `{ email, password }` → `200 { "token": "...", "user": { id, name, email, role } }` |
 | `GET /api/matches` | Public | `200 { "matches": [...] }` |
 | `GET /api/matches/:id/balls?since=<seq>` | Public | `200 { "balls": [...] }` (all balls with `seq > since`, sorted `seq ASC`) |
-| `POST /api/matches/:id/predictions` | Bearer | Body `{ innings, over, bucket }`. Server stamps `cycleId = match.currentCycleId`. Rejects `409 Conflict` if any ball for `{ matchId, cycleId, innings, over }` already exists, if `innings < match.innings`, if `over` is active/completed, or on MongoDB duplicate-key error (`11000`). |
+| `POST /api/matches/:id/predictions` | Bearer | Body `{ innings, over, bucket }` → `201 { "prediction": { id, matchId, cycleId, userId, innings, over, bucket, status, points } }`. Server stamps `cycleId = match.currentCycleId`. Rejects `409 Conflict` if any ball for `{ matchId, cycleId, innings, over }` already exists, if `innings < match.innings`, if `over` is active/completed, or on MongoDB duplicate-key error (`11000`). |
 | `GET /api/matches/:id/leaderboard` | Public | `200 { "leaderboard": [{ userId, name, points, exactHits }] }`. Aggregates across **all cycles** for `matchId` by default (optional `?cycle=current`). Sorted by `points DESC`, `exactHits DESC`, `name ASC`. |
-| `POST /api/matches/:id/chat` | Bearer | Body `{ text }`. `429` if rate-limited, `422` if AI moderation flags abuse, `201` on publish. |
+| `POST /api/matches/:id/chat` | Bearer | Body `{ text }` → `201 { "message": { id, matchId, userId, userName, text, createdAt } }`. `429` (with `Retry-After`) if rate-limited (`422`-blocked attempts also count toward the `5 / 10s` Lua window); `422` if moderation flags abuse (not saved/published). |
 | `POST /api/matches/:id/ask` | Public/Bearer | Body `{ question }` → `200 { "answer": "..." }` grounded strictly in MongoDB stats. |
-| `POST /api/matches/:id/simulate` | Admin only | Triggers next ball (or starts/stops simulator). `401` if unauthenticated, `403` if `role !== "admin"`. |
+| `POST /api/matches/:id/simulate` | Admin only | Body `{ action: "next" \| "start" \| "stop" }`. `next` → `200 { action: "next", ball, match, inningsEnded, cycleReset }`; `start` → `200 { action: "start", running, paused: false, alreadyRunning }`; `stop` → `200 { action: "stop", running: false, paused: true }`. `start`/`stop` only support `matchId === "demo"` (`400` otherwise). `401` if unauthenticated, `403` if `role !== "admin"`. |
 | `GET /api/notifications/vapid-public-key` | Public | `200 { "enabled": boolean, "publicKey": string \| null }` (gracefully disabled when VAPID env vars are unset) |
 | `POST /api/notifications/subscribe` | Public/Bearer | Body `{ matchId, subscription: { endpoint, keys: { p256dh, auth } } }` → `201` (upsert by `endpoint`) |
 | `DELETE /api/notifications/unsubscribe` | Public | Body `{ endpoint }` → `200 { "unsubscribed": true, "removed": boolean }` |
@@ -324,7 +333,7 @@ krikbuzz-live/
   4. **When `since` is omitted or empty:** Do NOT replay from `0`. Send `{ "type": "snapshot", "match": ... }` plus the **last 20 balls** of the current `cycleId` (sorted `seq ASC`), then transition to live streaming from `lastSeq`.
   5. Flush any buffered live events where `event.seq > lastReplayedSeq` (deduplicated by `seq`).
   6. Switch socket to `live` state for direct streaming.
-- **Heartbeat & Reconnect:** Server runs a `30s` `ping/pong` heartbeat to reap dead sockets. Client reconnects using exponential backoff + jitter and sends its last persisted `seq`.
+- **Heartbeat, Close Codes & Reconnect:** Server runs a `30s` `ping/pong` heartbeat to reap dead sockets. Close codes: `1008` (invalid handshake query or unknown match), `1013` (per-socket sync buffer overflow), `1001` (graceful server shutdown). Client reconnects using exponential backoff + jitter and sends its last persisted `seq`.
 
 ---
 
@@ -344,7 +353,8 @@ krikbuzz-live/
 ## 7. AI Layer & Grounding Guardrails
 
 Module `apps/api/src/services/ai/` (`index.ts` facade + `providerRunner.ts` + `commentary.ts` + `moderation.ts` + `ask.ts` + `summary.ts` + `providers/` + `prompts.ts` + `circuitBreaker.ts` + `queue.ts`):
-- Reads `AI_PROVIDER` (`"gemini" | "groq" | "fallback"`), `GEMINI_API_KEY`, `GROQ_API_KEY`.
+- Reads `AI_PROVIDER` (`"gemini" | "groq" | "fallback"`, default `"fallback"`), `GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `GROQ_API_KEY`, `GROQ_MODEL` (default `openai/gpt-oss-20b`).
+- Optional Web Push wicket alerts (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`) are dispatched asynchronously on wickets with `{ TTL: 60, urgency: "high" }`, deleting stale `404`/`410` subscriptions automatically.
 - Hard timeouts: **`2.5s`** for chat moderation, **`5s`** for commentary/Q&A/innings summaries.
 - Bounded async queue (`queue.ts`) for commentary generation so a slow LLM never piles up memory.
 - Circuit breaker (`circuitBreaker.ts`) opens after consecutive failures and automatically routes to deterministic template/rule-based fallback (`providers/fallback.provider.ts`).
@@ -369,17 +379,17 @@ Module `apps/api/src/services/ai/` (`index.ts` facade + `providerRunner.ts` + `c
 - **Observability:** `pino` + `pino-http` structured JSON logging with `requestId` / `correlationId` propagated across HTTP handlers and simulator ticks (health/ready probes logged at `debug`). Metrics exposed in both JSON (`/api/metrics`) and Prometheus text format (`/api/metrics/prometheus`). OpenAPI 3.0.3 docs generated from Zod schemas (`/api/docs`, `/api/docs.json`, disabled in production).
 - **Graceful Shutdown:** Handle `SIGTERM`/`SIGINT` by stopping simulator ticks, closing the WS server with code `1001`, draining HTTP connections, and closing Redis/MongoDB clients cleanly.
 - **Packaging & Quality Gates:** TypeScript `strict: true`, ESLint/Prettier config, non-root multi-stage Dockerfiles, healthchecks in `docker-compose.yml`, automated unit tests, contract tests, and a 50-client cross-instance WS latency test.
-- **Local Dev Note:** `docker-compose.yml` is the standard reproducible setup for `api-1`/`api-2`, though developers may also run local/cloud MongoDB + Redis and start two API terminals (`PORT=4001`, `PORT=4002`) during active development.
+- **Production Topology & Local Dev:** Production runs **Vercel (`apps/web`) → Cloudflare Worker LB (`live-match-centre.mddanyaal02.workers.dev`) → Render `api-1` & `api-2`** sharing MongoDB Atlas + Upstash Redis (automatic `502`/`503`/`504` failover and `X-Krikbuzz-Upstream` header; reference Worker script in `infra/cloudflare-worker/worker.js`). For local multi-instance development, `docker-compose.yml` launches MongoDB, Redis, `api-1`, `api-2`, and `web` (or run two API terminals on `PORT=4001`/`4002` against local/cloud MongoDB + Redis).
 
 ---
 
-## 9. Build Milestones & Antigravity Execution Gate
+## 9. Build Milestones (Complete)
 
-> **STRICT RULE:** Execute **one milestone at a time**. Do not scaffold or write code for future milestones. After finishing a milestone, run its verification commands (`tsc --noEmit`, build, or tests), summarize files changed and results, and **STOP** for approval before proceeding.
+All Milestones 1–6 and bonus features are implemented and verified (`52/52` automated tests: `46` API / `20` suites, `6` web / `4` suites; 50-client cross-instance WS load test):
 
-1. **Milestone 1 — Infra & Core API:** `docker-compose.yml` (MongoDB, Redis, `api-1`, `api-2` with healthchecks), Zod env validation, `pino` logger, Mongoose models & indexes, admin + `demo` match seeding, JWT auth & RBAC middleware, `helmet`/CORS/error handler, `/api/health`, `/api/ready`, `/api/metrics`.
-2. **Milestone 2 — Ball Engine, Simulator & Redis WS Hub:** Atomic `seq` generator, legal-ball cricket math, Redis single-leader lease for `demo` loop with `cycle_id`, Redis pub/sub fan-out, flat WS ball payloads, reconnect replay with buffering + default last-20-balls handling, 30s heartbeat, admin `/simulate`.
-3. **Milestone 3 — Predictions, Leaderboard & Chat:** Server-side `cycleId` stamping, over-locking (`409`), duplicate-key mapping (`409`), automatic end-of-over scoring (`10`/`3`/`0`), all-cycles leaderboard aggregation (+ `?cycle=current`), Redis sliding-window rate limit (`5 / 10s` → `429`), sync AI moderation (`422`).
-4. **Milestone 4 — AI Commentary, Q&A & Innings Summary:** Provider-agnostic AI wrapper (Gemini/Groq/fallback + hard timeouts + circuit breaker), bounded async commentary queue, MongoDB-aggregated "Ask the match" with strict grounding prompt, G2 innings summaries (3 highlights).
-5. **Milestone 5 — Next.js Mobile-First Web Client + Bonus:** Live scoreboard, ball-by-ball feed, predictions panel, leaderboard, chat, Ask the match (with Web Speech API voice input), PWA manifest + service worker for offline scorecard, exponential backoff WS reconnect using `since=<seq>`, loading/empty/error states, accessibility basics.
-6. **Milestone 6 — Verification & Tests:** Contract tests for every required endpoint, unit tests for cricket math/prediction scoring/replay buffer, graceful `SIGTERM`/`SIGINT` shutdown check, and 50-client WS latency test (`<1s` delivery across `api-1` and `api-2`).
+- [x] **Milestone 1 — Infra & Core API:** `docker-compose.yml`, Zod env validation, `pino` + `pino-http` logger, Mongoose models & indexes, admin + `demo` match seeding, JWT auth & RBAC middleware, `helmet`/CORS/error handler, `/api/health`, `/api/ready`, `/api/metrics`, `/api/metrics/prometheus`, `/api/docs`.
+- [x] **Milestone 2 — Ball Engine, Simulator & Redis WS Hub (G1):** Atomic `seq` generator, legal-ball cricket math, Redis single-leader lease + cluster pause (`simulator:demo:paused`), Redis pub/sub fan-out, flat WS ball payloads, reconnect replay with buffering + default last-20-balls handling, 30s heartbeat, admin `/simulate`.
+- [x] **Milestone 3 — Predictions, Leaderboard & Chat:** Server-side `cycleId` stamping, over-locking (`409`), duplicate-key mapping (`409`), automatic end-of-over scoring (`10`/`3`/`0`), all-cycles leaderboard aggregation (+ `?cycle=current`), Redis sliding-window rate limit (`5 / 10s` → `429` + `Retry-After`), sync AI moderation (`422`).
+- [x] **Milestone 4 — AI Commentary, Q&A & Innings Summary (G2):** Provider-agnostic AI wrapper (`gemini` → `groq` → fallback + hard timeouts + circuit breaker), bounded async commentary queue, MongoDB-aggregated "Ask the match" with strict grounding prompt, G2 innings summaries (3 highlights).
+- [x] **Milestone 5 — Next.js Mobile-First Web Client + Bonus:** Live scoreboard, ball-by-ball feed, predictions panel, leaderboard, chat, Ask the match (with Web Speech API voice input), PWA manifest + service worker for offline scorecard, Web Push wicket alerts (`Wicket Alerts` toggle, optional VAPID), TanStack Query + `AuthContext` + React Hook Form/Zod, exponential backoff WS reconnect using `since=<seq>`, accessibility basics.
+- [x] **Milestone 6 — Verification & Tests:** Contract tests for REST/WS/OpenAPI/Prometheus, unit tests for cricket math/scoring/replay/AI/notifications, graceful `SIGTERM`/`SIGINT` shutdown check, and 50-client cross-instance WS latency test (`<1s` delivery across `api-1` and `api-2`).

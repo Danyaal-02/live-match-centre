@@ -8,7 +8,7 @@ import { createGracefulShutdown } from "../../src/index";
 import { signAuthToken } from "../../src/middleware/auth";
 import { AppError } from "../../src/middleware/errorHandler";
 import type { IBall } from "../../src/models/Ball";
-import type { IMatch, InningsNumber } from "../../src/models/Match";
+import type { IMatch } from "../../src/models/Match";
 import { User } from "../../src/models/User";
 import express from "express";
 import { createDocsRouter } from "../../src/routes/docs.routes";
@@ -829,6 +829,3 @@ describe("Milestone 6 — WebSocket flat wire-format & graceful shutdown contrac
     assert.equal(server.listening, false);
   });
 });
-
-// Keep unused type import check clean for InningsNumber.
-export type _InningsCheck = InningsNumber;
