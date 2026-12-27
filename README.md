@@ -88,6 +88,40 @@ Fans can sign up for a regular `fan` account at `/login` to submit over predicti
 
 ---
 
+## Feature Status
+
+| Area | Feature | Status |
+|---|---|---|
+| **Core** | Auth & RBAC (`fan` signup/login, seeded `admin`, JWT issuer/audience) | ✅ Implemented |
+| **Core** | Live `demo` ball simulator (~3s cadence, infinite `cycleId` loop, legal-ball overs & RR) | ✅ Implemented |
+| **Core** | Native WebSocket hub (flat ball payloads, `?since=<seq>` replay, last-20 snapshot, 30s heartbeat) | ✅ Implemented |
+| **Core** | Over predictions (`0-5`/`6-10`/`11+`, `409` locked/dup, `10`/`3`/`0` auto-scoring) & cycle leaderboard | ✅ Implemented |
+| **Core** | Moderated fan chat (sync regex + LLM `422`, distributed Redis `5/10s` → `429` + `Retry-After`) | ✅ Implemented |
+| **Core** | Non-blocking AI ball commentary (bounded queue, circuit breaker, deterministic fallback) | ✅ Implemented |
+| **Core** | Grounded **Ask the Match** AI Q&A (MongoDB aggregations, exact refusal string) | ✅ Implemented |
+| **Core** | Mobile-first responsive UI (`390x844`, `44px` tabs, a11y landmarks, RHF+Zod, TanStack Query) | ✅ Implemented |
+| **G1** | Multi-instance WS scaling (Vercel → Cloudflare Worker LB → Render `api-1`/`api-2` + Redis pub/sub) | ✅ Implemented |
+| **G2** | AI innings summary (3 highlights persisted & broadcast on innings completion) | ✅ Implemented |
+| **Bonus** | Offline PWA scorecard (installable manifest, `sw.js`, offline banner & cached snapshot) | ✅ Implemented |
+| **Bonus** | Voice **Ask the Match** (Web Speech API `Mic` button with graceful fallback) | ✅ Implemented |
+| **Bonus** | Wicket Alerts Web Push (optional VAPID keys, `urgency: "high"`, stale `404`/`410` cleanup) | ✅ Implemented |
+| **Quality** | Observability & docs (`pino-http`, Prometheus `/api/metrics/prometheus`, OpenAPI `/api/docs`, `52/52` tests, 50-client WS load test) | ✅ Implemented |
+
+---
+
+## AI Usage Log
+
+### Development-Time AI Assistance
+- **How AI was used:** Assisted with milestone scaffolding, modular refactoring (`apps/api` layered architecture, pure `reduceMatchWsEvent` reducer, `services/ai/*` split), contract/unit test authoring, and documentation drafts.
+- **Manually verified & reviewed:** Live dual-instance (`api-1`/`api-2`) testing against MongoDB Atlas and Upstash Redis, 50-client cross-instance WebSocket latency load test (`500/500`, `0` ordering/flat failures, `p99 < 200ms`), interactive desktop + mobile (`390x844`) Playwright QA, strict `typecheck`/`lint`/`build` gates, `52/52` automated tests, `.env.example` parity & secret scans, and real fixes caught during verification (e.g., `"top scorer"` fallback regex, Zod version deduplication for `tsc`, `next dev` SW registration & HMR bypass, cluster-wide simulator pause, and `redisPubSub` readiness check).
+
+### In-App AI Architecture & Grounding
+- **Provider chain:** `gemini` (`GEMINI_MODEL`, default `gemini-3.5-flash-lite`) → `groq` (`GROQ_MODEL`, default `openai/gpt-oss-20b`) → deterministic rule/template fallback (`AI_PROVIDER=fallback` works with zero external API keys).
+- **Resilience:** Hard timeouts (`2.5s` moderation, `5s` commentary/Q&A/summaries), shared circuit breaker (`AI_CIRCUIT_BREAKER_THRESHOLD` / `COOLDOWN_MS`), and bounded async commentary queue (`AI_COMMENTARY_QUEUE_MAX`) so slow/rate-limited LLM APIs never block live ball delivery.
+- **Hallucination control:** **Ask the Match** passes only MongoDB-aggregated JSON stats for the active `cycleId` and instructs the model to reply with `"I don't have enough data from the match record to answer that."` whenever data is missing.
+
+---
+
 ## Project Overview & Architecture
 
 ```text

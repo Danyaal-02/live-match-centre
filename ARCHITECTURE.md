@@ -15,6 +15,22 @@
   - **PWA Offline Scorecard & Wicket Push Alerts:** Service worker caching latest scoreboard & ball snapshot for offline reading, plus optional Web Push (`web-push` + VAPID, `urgency: "high"`) notifications for wickets
   - **Voice "Ask the match":** Browser-native Web Speech API (`SpeechRecognition`) feeding `/api/matches/:id/ask`
 
+### System Diagram
+
+```mermaid
+flowchart LR
+  User["Browser / Mobile PWA"] -->|HTTPS / WSS| Vercel["Vercel (apps/web)"]
+  User -->|API & WS| CF["Cloudflare Worker LB<br/>(X-Krikbuzz-Upstream)"]
+  CF -->|Failover 502/503/504| API1["Render api-1<br/>(INSTANCE_ID=api-1)"]
+  CF -->|Failover 502/503/504| API2["Render api-2<br/>(INSTANCE_ID=api-2)"]
+  API1 --> Mongo["MongoDB Atlas"]
+  API2 --> Mongo
+  API1 <--> Redis["Upstash Redis<br/>(match:*:events pub/sub,<br/>leader lock, rate limit)"]
+  API2 <--> Redis
+  API1 -.->|Async / Grounded| AI["AI Providers<br/>(Gemini → Groq → Fallback)"]
+  API2 -.->|Async / Grounded| AI
+```
+
 ---
 
 ## 2. Repository Structure (Modular Enterprise Layout)
@@ -375,11 +391,19 @@ Module `apps/api/src/services/ai/` (`index.ts` facade + `providerRunner.ts` + `c
 ---
 
 ## 8. Enterprise Production Standards
-- **Validation & Security:** Zod validation on all HTTP bodies, query params, WS handshakes, and env vars (fail fast on boot). Enable `helmet`, strict CORS allowlist, global IP rate limiting, `bcrypt`/`argon2` hashing, short-lived JWTs with `issuer`/`audience` verification, and sanitized production error responses (no stack traces).
+- **Validation & Security:** Zod validation on all HTTP bodies, query params, WS handshakes, and env vars (fail fast on boot). Enable `helmet`, strict CORS allowlist, global IP rate limiting, `bcryptjs` hashing (`BCRYPT_ROUNDS` `10–12`, default `12`), short-lived JWTs with `issuer`/`audience` verification, and sanitized production error responses (no stack traces).
 - **Observability:** `pino` + `pino-http` structured JSON logging with `requestId` / `correlationId` propagated across HTTP handlers and simulator ticks (health/ready probes logged at `debug`). Metrics exposed in both JSON (`/api/metrics`) and Prometheus text format (`/api/metrics/prometheus`). OpenAPI 3.0.3 docs generated from Zod schemas (`/api/docs`, `/api/docs.json`, disabled in production).
 - **Graceful Shutdown:** Handle `SIGTERM`/`SIGINT` by stopping simulator ticks, closing the WS server with code `1001`, draining HTTP connections, and closing Redis/MongoDB clients cleanly.
 - **Packaging & Quality Gates:** TypeScript `strict: true`, ESLint/Prettier config, non-root multi-stage Dockerfiles, healthchecks in `docker-compose.yml`, automated unit tests, contract tests, and a 50-client cross-instance WS latency test.
 - **Production Topology & Local Dev:** Production runs **Vercel (`apps/web`) → Cloudflare Worker LB (`live-match-centre.mddanyaal02.workers.dev`) → Render `api-1` & `api-2`** sharing MongoDB Atlas + Upstash Redis (automatic `502`/`503`/`504` failover and `X-Krikbuzz-Upstream` header; reference Worker script in `infra/cloudflare-worker/worker.js`). For local multi-instance development, `docker-compose.yml` launches MongoDB, Redis, `api-1`, `api-2`, and `web` (or run two API terminals on `PORT=4001`/`4002` against local/cloud MongoDB + Redis).
+
+### Architecture Trade-offs
+- **Redis Pub/Sub vs. Kafka/NATS:** Chosen for low operational complexity and sub-50ms fan-out on Upstash Redis; messages are ephemeral (at-most-once), so durability and zero-loss reconnect rely on MongoDB (`Ball` collection + `?since=<seq>` replay) rather than broker retention.
+- **Single-Leader Simulator Lock (`lock:simulator:demo`):** Prevents duplicate balls across `api-1` and `api-2` with minimal coordination (`SET NX PX` + Lua renew/release); a leader crash incurs up to one lock TTL (`5s`) before standby failover.
+- **Render Free-Tier Cold Starts:** Keeps hosting zero-cost, at the trade-off of ~30–60s spin-up delay after ~15 minutes of inactivity (mitigated by the Cloudflare Worker failing over to a warm peer on `502`/`503`/`504`).
+- **`422`-Blocked Chat Messages Count Toward `5 / 10s` Limit:** Running the Redis Lua rate limiter *before* AI moderation protects LLM quota and API latency from abusive spam bursts, though legitimate users retrying after a blocked message consume a window slot.
+- **Synchronous Chat Moderation Latency:** Adds up to `2.5s` worst-case latency before `201` (bounded by timeout + regex pre-filter + circuit breaker), trading a small send delay for guaranteeing abusive content is never persisted or broadcast.
+- **Per-Instance WS Fan-Out:** Simple and fast for hundreds of concurrent fans; at 100k+ fans, horizontal API pods, Redis Cluster/sharded pub/sub, cached snapshots/leaderboards, and jittered reconnects would be required.
 
 ---
 
