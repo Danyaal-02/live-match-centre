@@ -12,14 +12,46 @@ See [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the full specification, data mode
 |---|---|
 | **Frontend (Vercel)** | https://live-match-centre.vercel.app |
 | **Live Match Centre** | https://live-match-centre.vercel.app/matches/demo |
-| **Load-Balanced API (Cloudflare Worker)** | https://live-match-centre.mddanyaal02.workers.dev |
+| **Load-Balanced API (Cloudflare Worker)** | `https://live-match-centre.mddanyaal02.workers.dev` |
 | **Load-Balanced WebSocket** | `wss://live-match-centre.mddanyaal02.workers.dev/ws` |
 | **Health Probe (via LB)** | https://live-match-centre.mddanyaal02.workers.dev/api/health |
 | **Readiness Probe (via LB)** | https://live-match-centre.mddanyaal02.workers.dev/api/ready |
-| **Backend Instance `api-1` (Render)** | https://live-match-centre.onrender.com |
-| **Backend Instance `api-2` (Render)** | https://live-match-centre-api-2.onrender.com |
+| **Backend Instance `api-1` (Render)** | `https://live-match-centre.onrender.com` |
+| **Backend Instance `api-2` (Render)** | `https://live-match-centre-api-2.onrender.com` |
 
 > **Note:** Render's free tier spins down after ~15 minutes of inactivity — expect a ~30–60s cold start on the first request after idle.
+
+---
+
+## Screenshots
+
+### Live Scoreboard & Match Centre
+
+| Live Matches (`/`) | Scoreboard, Innings Summary & Admin Controls (`/matches/demo`) |
+|---|---|
+| ![Krikbuzz Live home page showing the live IND vs AUS demo match card](./docs/screenshots/home-live-matches.jpg) | ![Live scoreboard showing score, target, Innings 1 AI summary, Wicket Alerts toggle, Admin controls, Ask the Match, and Predict the Over](./docs/screenshots/live-scoreboard-admin.jpg) |
+
+*Left: Match landing page with live status badge. Right: Real-time scoreboard with 3-highlight innings summary, Web Push toggle, admin controls, grounded AI Q&A, and over prediction panel.*
+
+### Ball-by-Ball Feed, Leaderboard & Fan Chat
+
+![Ball-by-ball feed with wicket and no-ball commentary, over prediction panel, cycle leaderboard, and moderated fan chat](./docs/screenshots/ball-feed-leaderboard-chat.jpg)
+
+*Live feed with async commentary (`W` wicket, `5nb` no-ball), `Lock Prediction`, `All Cycles` / `Current Cycle` leaderboard, and moderated fan chat.*
+
+### Authentication (`/login`)
+
+| Sign In | Create Fan Account |
+|---|---|
+| ![Sign In tab on the Krikbuzz Live login page](./docs/screenshots/auth-sign-in.jpg) | ![Create Account tab on the Krikbuzz Live login page](./docs/screenshots/auth-create-account.jpg) |
+
+*React Hook Form + Zod validated login and fan registration views.*
+
+### Installed PWA App
+
+![Krikbuzz Live installed as a standalone desktop PWA showing the live match centre, Innings 2 AI summary, recent balls, Ask the Match, and ball-by-ball feed](./docs/screenshots/pwa-desktop-app.jpg)
+
+*Standalone installable PWA window with offline scorecard caching and Web Push wicket alerts support.*
 
 ---
 
